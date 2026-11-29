@@ -43,6 +43,7 @@ class Workspace(models.Model):
     archived_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     logo = models.ImageField(upload_to='workspace-logos/%Y/%m/', null=True, blank=True)
     cloudinary_asset = models.JSONField(default=dict, blank=True)
+    location = models.CharField(max_length=120, blank=True, default='')
 
     class Meta:
         ordering = ['name']

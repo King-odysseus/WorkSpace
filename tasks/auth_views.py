@@ -70,6 +70,15 @@ def user_payload(user):
     # owner needs it to restore or delete), but it is never a valid *default* -
     # an archived workspace as the landing workspace would strand the user.
     active_workspace_ids = {workspace['id'] for workspace in workspaces if workspace['status'] == 'active'}
+    # Only owners see the location field; it is never sent to managers or members.
+    for workspace in workspaces:
+        if workspace['role'] == 'owner':
+            # Find the membership for this workspace to get its location
+            workspace_membership = next(
+                m for m in user.workspace_memberships.select_related('workspace').all()
+                if m.workspace.id == workspace['id']
+            )
+            workspace['location'] = getattr(workspace, 'location', workspace_membership.workspace.location) or ''
     return {
         'id': user.id,
         'username': user.username,

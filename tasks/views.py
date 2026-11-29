@@ -5662,3 +5662,28 @@ def work_shift_list(request, workspace_id):
             status_code = 200
 
     return JsonResponse({'work_shift': shift.as_dict()}, status=status_code)
+
+
+@require_http_methods(['GET', 'POST'])
+def workspace_location(request, workspace_id):
+    membership, error = require_workspace_member(request, workspace_id)
+    if error:
+        return error
+    if membership.role != 'owner':
+        return JsonResponse({'error': 'Only the workspace owner can change the location.'}, status=403)
+    if request.method == 'GET':
+        location = membership.workspace.location
+        return JsonResponse({'workspace': {'id': workspace_id, 'location': location if location else None}})
+    try:
+        payload = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Request body must be valid JSON.'}, status=400)
+    location = str(payload.get('location', '')).strip()
+    if not location:
+        return JsonResponse({'error': 'Location is required.'}, status=400)
+    if len(location) > 120:
+        return JsonResponse({'error': 'Location must be 120 characters or fewer.'}, status=400)
+    workspace = membership.workspace
+    workspace.location = location
+    workspace.save(update_fields=['location'])
+    return JsonResponse({'workspace': {'id': workspace.id, 'location': workspace.location}})
