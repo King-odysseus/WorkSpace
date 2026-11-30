@@ -28,7 +28,7 @@ function memberInitials(member) {
 
 // Order is meaningful rather than cosmetic: the first ticked member becomes the
 // task's primary assignee, which is what the single-owner readers still use.
-function AssigneePicker({ members = [], value = [], onChange, disabled = false }) {
+function AssigneePicker({ members = [], value = [], onChange, disabled = false, title = 'Assignees', hint = 'The first selected person is primary.', emptyLabel = 'Unassigned', markPrimary = true }) {
   const [open, setOpen] = useState(false)
   const ids = value.map(String)
   const selectedMembers = ids.map(id => members.find(member => String(member.id) === id)).filter(Boolean)
@@ -44,25 +44,25 @@ function AssigneePicker({ members = [], value = [], onChange, disabled = false }
           type="button"
           className={`assignee-picker-trigger${open ? ' is-open' : ''}`}
           disabled={disabled}
-          aria-label={names.length ? `Choose assignees. Selected: ${names.join(', ')}` : 'Choose assignees'}
-          title={names.length ? names.join(', ') : 'Choose assignees'}
+          aria-label={names.length ? `Choose ${title.toLowerCase()}. Selected: ${names.join(', ')}` : `Choose ${title.toLowerCase()}`}
+          title={names.length ? names.join(', ') : `Choose ${title.toLowerCase()}`}
         >
           <span className="assignee-picker-value">
             {selectedMembers.length ? selectedMembers.map((member, index) => (
-              <span className={`assignee-picker-badge${index === 0 ? ' is-primary' : ''}`} key={member.id}>
+              <span className={`assignee-picker-badge${markPrimary && index === 0 ? ' is-primary' : ''}`} key={member.id}>
                 <span className="assignee-picker-avatar" aria-hidden="true">{memberInitials(member)}</span>
                 <span className="assignee-picker-badge-name">{memberLabel(member)}</span>
               </span>
-            )) : <span className="assignee-picker-placeholder">Unassigned</span>}
+            )) : <span className="assignee-picker-placeholder">{emptyLabel}</span>}
           </span>
           <ChevronDown className="assignee-picker-chevron" size={16} aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="assignee-picker-popover" align="start" side="bottom" sideOffset={6} collisionPadding={12} aria-label="Choose assignees">
+      <PopoverContent className="assignee-picker-popover" align="start" side="bottom" sideOffset={6} collisionPadding={12} aria-label={`Choose ${title.toLowerCase()}`}>
         <div className="assignee-picker-heading">
           <div>
-            <strong>Assignees</strong>
-            <span>The first selected person is primary.</span>
+            <strong>{title}</strong>
+            <span>{hint}</span>
           </div>
           <span className="assignee-picker-count" aria-label={`${ids.length} selected`}>{ids.length}</span>
         </div>
@@ -79,7 +79,7 @@ function AssigneePicker({ members = [], value = [], onChange, disabled = false }
                   <strong>{label}</strong>
                   {member.email && member.email !== label && <small>{member.email}</small>}
                 </span>
-                {selected && ids[0] === key && <em>Primary</em>}
+                {markPrimary && selected && ids[0] === key && <em>Primary</em>}
               </label>
             )
           })}
@@ -116,6 +116,12 @@ function TaskDetailDrawer({ task, workspaceId, members = [], projects = [], buck
   const [subtask, setSubtask] = useState('')
   const [labelInput, setLabelInput] = useState((task.labels || []).join(', '))
   const [taskFields, setTaskFields] = useState({ title: task.title, description: task.description || '', status: task.status === 'in progress' ? 'in_progress' : task.status, priority: task.priority || 'normal', due_date: task.due_date || '', recurrence: task.recurrence || 'none', assignee_ids: task.assignee_ids?.length ? [...task.assignee_ids] : (task.assignee_id ? [task.assignee_id] : []), project_id: task.project_id || '', bucket: task.bucket || 'Backlog', progress_percent: task.status === 'done' ? 100 : Number(task.progress_percent) || 0 })
+  // Kept apart from the other fields: each is sent only when changed, so a task
+  // opened from a view that did not carry them cannot have them wiped by a save.
+  const startingMinutes = task.estimate_minutes || null
+  const startingSupporters = (task.supporters || task.supporter_ids || []).map(Number)
+  const [estimateHours, setEstimateHours] = useState(startingMinutes ? String(Number((startingMinutes / 60).toFixed(2))) : '')
+  const [supporterIds, setSupporterIds] = useState(startingSupporters)
   const [dependencyTasks, setDependencyTasks] = useState(tasks)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -184,7 +190,11 @@ function TaskDetailDrawer({ task, workspaceId, members = [], projects = [], buck
     setSaving(true)
     try {
       const leaderFields = ['assignee_ids', 'project_id']
-      const payload = canManageTasks ? taskFields : Object.fromEntries(Object.entries(taskFields).filter(([field]) => !leaderFields.includes(field)))
+      const payload = canManageTasks ? { ...taskFields } : Object.fromEntries(Object.entries(taskFields).filter(([field]) => !leaderFields.includes(field)))
+      const minutes = Number(estimateHours) > 0 ? Math.round(Number(estimateHours) * 60) : null
+      if (minutes !== startingMinutes) payload.estimate_minutes = minutes
+      const chosen = supporterIds.map(Number)
+      if (canManageTasks && [...chosen].sort().join() !== [...startingSupporters].sort().join()) payload.supporter_ids = chosen
       const response = await request(`/api/tasks/${task.id}/`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': await getCsrfToken() }, body: JSON.stringify(payload) })
       const data = await readJsonResponse(response, 'Task details could not be saved.')
       if (!response.ok) return setError(data.error || 'Task details could not be saved.')
@@ -374,6 +384,10 @@ function TaskDetailDrawer({ task, workspaceId, members = [], projects = [], buck
                         {progressOptions(taskFields.progress_percent).map(step => <option value={step} key={step}>{step}%</option>)}
                       </AppSelect>
                     </label>
+                    <label>
+                      Time estimate (hours)
+                      <input type="number" min="0" max="1000" step="0.25" inputMode="decimal" value={estimateHours} onChange={event => setEstimateHours(event.target.value)} disabled={!canEdit} placeholder="Not estimated" />
+                    </label>
                   </div>
                   <div className="modal-grid task-dialog-grid">
                     <DateField label="Due date" name="due_date" value={taskFields.due_date} onChange={updateTaskField} disabled={!canEdit} />
@@ -413,6 +427,19 @@ function TaskDetailDrawer({ task, workspaceId, members = [], projects = [], buck
                       </AppSelect>
                     </label>
                   </div>
+                  <label>
+                    Assistants
+                    <AssigneePicker
+                      members={members}
+                      value={supporterIds}
+                      onChange={setSupporterIds}
+                      disabled={!canManageTasks}
+                      title="Assistants"
+                      hint="People helping with this task."
+                      emptyLabel="No one assisting"
+                      markPrimary={false}
+                    />
+                  </label>
                   <label>
                     Planner bucket
                     <AppSelect name="bucket" value={taskFields.bucket} onChange={updateTaskField} disabled={!canEdit}>

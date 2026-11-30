@@ -231,6 +231,7 @@ it('filters the Team capacity table from the availability tabs', () => {
       id: index + 1,
       title: `Ben task ${index + 1}`,
       status: 'todo',
+      due_date: dayOffset(0),
       assignee_id: 2,
       member: 'Ben Capacity',
       priority: 'normal',
@@ -240,6 +241,7 @@ it('filters the Team capacity table from the availability tabs', () => {
       id: index + 20,
       title: `Cara task ${index + 1}`,
       status: 'todo',
+      due_date: dayOffset(0),
       assignee_id: 3,
       member: 'Cara Overloaded',
       priority: 'normal',
@@ -273,7 +275,7 @@ it('filters the Team capacity table from the availability tabs', () => {
 it('uses each members configured daily and weekly hours for Team capacity', () => {
   const members = [{ id: 9, first_name: 'Dana', last_name: 'Reed', role: 'member', daily_capacity_minutes: 360, weekly_capacity_minutes: 1800 }]
   const tasks = [
-    { id: 1, title: 'Discovery', status: 'todo', assignee_id: 9, member: 'Dana Reed', estimate_minutes: 600, priority: 'normal', tag: 'Ops' },
+    { id: 1, title: 'Discovery', status: 'todo', assignee_id: 9, member: 'Dana Reed', estimate_minutes: 600, due_date: dayOffset(0), priority: 'normal', tag: 'Ops' },
     { id: 2, title: 'Delivery', status: 'in progress', assignee_id: 9, member: 'Dana Reed', estimate_minutes: 300, priority: 'normal', tag: 'Ops' },
   ]
 
@@ -1013,4 +1015,22 @@ it('shows no capacity switch to someone who cannot manage members', () => {
   renderBoard({ tasks: [], onUpdateMemberCapacity: vi.fn() })
 
   expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+})
+
+it('counts only this week toward a member load, not everything ever planned', () => {
+  const members = [{ id: 9, first_name: 'Dana', last_name: 'Reed', role: 'member', daily_capacity_minutes: 480, weekly_capacity_minutes: 2400 }]
+  const task = (id, extra) => ({ id, title: `Task ${id}`, status: 'todo', assignee_id: 9, member: 'Dana Reed', priority: 'normal', tag: 'Ops', ...extra })
+  renderBoard({
+    members,
+    tasks: [
+      task(1, { due_date: dayOffset(-10) }),
+      task(2, { due_date: dayOffset(0), estimate_minutes: 60 }),
+      task(3, { due_date: dayOffset(40) }),
+      task(4, {}),
+    ],
+  })
+
+  // Three hours assumed for the overdue one, plus today's hour.
+  expect(screen.getAllByText('4h / 40h').length).toBeGreaterThan(0)
+  expect(screen.getByText('1 with no date')).toBeInTheDocument()
 })

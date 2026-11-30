@@ -655,6 +655,7 @@ function App() {
   const [newWorkstreamId, setNewWorkstreamId] = useState("");
   const [newBucket, setNewBucket] = useState("Backlog");
   const [newDueDate, setNewDueDate] = useState("");
+  const [newEstimateHours, setNewEstimateHours] = useState("");
   const [newRecurrence, setNewRecurrence] = useState("none");
   const [newPriority, setNewPriority] = useState("normal");
   const [newTaskStatus, setNewTaskStatus] = useState("todo");
@@ -2443,6 +2444,7 @@ function App() {
     setNewProjectId("");
     setNewWorkstreamId("");
     setNewDueDate("");
+    setNewEstimateHours("");
     setNewBucket("Backlog");
     setNewRecurrence("none");
     setNewPriority("normal");
@@ -2831,6 +2833,7 @@ function App() {
           workstream_id: newWorkstreamId || null,
           bucket: newBucket,
           due_date: newDueDate || null,
+          ...(Number(newEstimateHours) > 0 ? { estimate_minutes: Math.round(Number(newEstimateHours) * 60) } : {}),
           recurrence: newRecurrence,
           priority: newPriority,
           status: newTaskStatus,
@@ -2860,6 +2863,7 @@ function App() {
       setNewWorkstreamId("");
       setNewBucket("Backlog");
       setNewDueDate("");
+      setNewEstimateHours("");
       setNewRecurrence("none");
       setNewPriority("normal");
       // Saved, so the draft has done its job. Only this type is cleared: an
@@ -4884,6 +4888,19 @@ function App() {
                   value={newDueDate}
                   onChange={(event) => setNewDueDate(event.target.value)}
                 />
+                <label>
+                  Time estimate (hours)
+                  <input
+                    type="number"
+                    min="0"
+                    max="1000"
+                    step="0.25"
+                    inputMode="decimal"
+                    value={newEstimateHours}
+                    onChange={(event) => setNewEstimateHours(event.target.value)}
+                    placeholder="Not estimated"
+                  />
+                </label>
               </div>
               <div className="modal-grid task-composer-grid">
                 <label>

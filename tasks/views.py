@@ -71,6 +71,11 @@ def task_scope_summary(queryset, today):
     without downloading every task for the client to count.
     """
     open_filter = ~Q(status__in=('done', 'cancelled'))
+    # A week's load is what is due by Sunday, overdue included, and what is under
+    # way. Counting every open task whenever it is due made everyone with a plan
+    # for next month read as overloaded this week.
+    week_end = today + timedelta(days=6 - today.weekday())
+    this_week = open_filter & (Q(due_date__lte=week_end) | Q(status__in=('in_progress', 'review')))
     rows = list(
         queryset.order_by().values('assignee_id').annotate(
             total=Count('id'),
@@ -89,6 +94,10 @@ def task_scope_summary(queryset, today):
                 default=0,
             ),
             estimated_open=Count('id', filter=open_filter & Q(estimate_minutes__isnull=False)),
+            week_open=Count('id', filter=this_week),
+            week_estimated_minutes=Sum('estimate_minutes', filter=this_week & Q(estimate_minutes__isnull=False), default=0),
+            week_estimated_open=Count('id', filter=this_week & Q(estimate_minutes__isnull=False)),
+            unscheduled=Count('id', filter=open_filter & Q(due_date__isnull=True) & ~Q(status__in=('in_progress', 'review'))),
             completed=Count('id', filter=Q(status='done')),
             tracked=Count('id', filter=~Q(status='cancelled')),
         )

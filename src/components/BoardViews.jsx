@@ -711,13 +711,30 @@ function TeamBoardView({
     tracked: 0,
     estimated_minutes: 0,
     estimated_open: 0,
+    week_open: 0,
+    week_estimated_minutes: 0,
+    week_estimated_open: 0,
+    unscheduled: 0,
   };
+  // A week's load is what is due by Sunday, overdue included, and what is under
+  // way. The server's summary draws the line in the same place.
+  const weekEndDate = new Date(`${today || toDateKey(new Date())}T00:00:00`);
+  weekEndDate.setDate(weekEndDate.getDate() + ((7 - weekEndDate.getDay()) % 7));
+  const weekEnd = toDateKey(weekEndDate);
+  const isUnderWay = (task) => ["in progress", "in_progress", "review"].includes(task.status);
+  const isThisWeek = (task) => isUnderWay(task) || Boolean(task.due_date && task.due_date <= weekEnd);
   const memberStats = members
     .map((member) => {
       const memberTasks = tasksForMember(member);
       const memberOpen = memberTasks.filter(isOpenTask);
+      const weekTasks = memberOpen.filter(isThisWeek);
+      const weekEstimated = weekTasks.filter((task) => Number(task.estimate_minutes) > 0);
       const fallbackSummary = {
         ...emptyOwnerSummary,
+        week_open: weekTasks.length,
+        week_estimated_minutes: weekEstimated.reduce((total, task) => total + Number(task.estimate_minutes), 0),
+        week_estimated_open: weekEstimated.length,
+        unscheduled: memberOpen.filter((task) => !task.due_date && !isUnderWay(task)).length,
         total: memberTasks.length,
         open: memberOpen.length,
         overdue: memberOpen.filter(
@@ -751,21 +768,15 @@ function TeamBoardView({
         (Number(member.weekly_capacity_minutes ?? 2400) || 0) -
           Math.round((away.leaveShare || 0) * dailyCapacityMinutes),
       );
+      const weekOpen = summary.week_open ?? summary.open;
+      const weekEstimatedMinutes = summary.week_estimated_minutes ?? summary.estimated_minutes;
+      const weekEstimatedOpen = summary.week_estimated_open ?? summary.estimated_open;
       const plannedMinutes =
-        usesServerTasks && taskSummary
-          ? Math.max(0, Number(summary.estimated_minutes) || 0) +
-            Math.max(
-              0,
-              summary.open - (Number(summary.estimated_open) || 0),
-            ) * OPEN_TASK_FALLBACK_MINUTES
-          : memberOpen.reduce(
-              (total, task) =>
-                total +
-                (Number(task.estimate_minutes) || OPEN_TASK_FALLBACK_MINUTES),
-              0,
-            );
+        Math.max(0, Number(weekEstimatedMinutes) || 0) +
+        Math.max(0, weekOpen - (Number(weekEstimatedOpen) || 0)) * OPEN_TASK_FALLBACK_MINUTES;
       return {
         member,
+        unscheduled: summary.unscheduled || 0,
         tasks: memberTasks,
         open: summary.open,
         overdue: summary.overdue,
@@ -1115,7 +1126,7 @@ function TeamBoardView({
                     </label>
                   )}
                 </span>
-                <span className="pencil-team-workload"><small>{formatCapacityMinutes(item.plannedMinutes)} / {formatCapacityMinutes(item.capacityMinutes)}</small><i><b style={{ width: `${workload}%` }} /></i></span>
+                <span className="pencil-team-workload"><small>{formatCapacityMinutes(item.plannedMinutes)} / {formatCapacityMinutes(item.capacityMinutes)}</small><i><b style={{ width: `${workload}%` }} /></i>{item.unscheduled > 0 && <small title="Open tasks with no due date are not counted in this week">{item.unscheduled} with no date</small>}</span>
                 <span className="pencil-team-task-count">{item.open} tasks</span>
                 <button type="button" className="pencil-team-message" onClick={() => setProfileMember(item.member)} aria-label={`Message ${memberName(item.member)}`}><MessageSquare size={18} /></button>
               </article>;
@@ -1133,7 +1144,7 @@ function TeamBoardView({
           <section className="pencil-team-card">
             <h2>Availability</h2>
             {[['Available', 'available'], ['Busy', 'busy'], ['At capacity', 'at-capacity'], ['Overloaded', 'overloaded'], ['Away', 'away'], ['Offline', 'offline'], ['On leave', 'on-leave']].map(([label, key]) => <div className="pencil-team-breakdown" key={key}><span><i className={key} />{label}</span><b style={{ width: `${members.length ? ((availabilityCounts[key] || 0) / members.length) * 108 : 0}px` }} /> <em>{availabilityCounts[key] || 0}</em></div>)}
-            <small>Capacity is measured in hours allocated this week.</small>
+            <small>Counts work due by Sunday, overdue or under way. A task without a time estimate counts as 3 hours.</small>
           </section>
           {canManageMembers && <section className="pencil-team-card pencil-team-invites"><h2>Pending invitations</h2>{invitations.filter((item) => item.status === 'pending').slice(0, 2).map((item) => <div key={item.id}><span>{item.email}<small>Invited as {item.role}</small></span><button type="button" onClick={() => onResendInvitation(item)}>Resend</button></div>)}<button type="button" className="pencil-team-invite-button" onClick={onInvite}><Users size={16} /> Invite someone</button></section>}
         </aside>
