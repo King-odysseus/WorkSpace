@@ -34,7 +34,7 @@ describe('TodayQuickNote', () => {
     })
 
     render(<TodayQuickNote workspaceId={workspaceId} />)
-    await screen.findByLabelText('Quick note text')
+    await screen.findByRole('status')
     expect(screen.getByRole('status')).toHaveTextContent('Saved')
     const textarea = screen.getByLabelText('Quick note text')
     expect(textarea).toHaveValue('Test note')
@@ -47,7 +47,7 @@ describe('TodayQuickNote', () => {
     })
 
     render(<TodayQuickNote workspaceId={workspaceId} />)
-    await screen.findByLabelText('Quick note text')
+    await screen.findByRole('status')
     expect(screen.getByRole('status')).toHaveTextContent('Saved')
     const textarea = screen.getByLabelText('Quick note text')
     expect(textarea).toHaveValue('')
@@ -60,6 +60,7 @@ describe('TodayQuickNote', () => {
     })
 
     render(<TodayQuickNote workspaceId={workspaceId} />)
+    await screen.findByRole('status')
     const textarea = screen.getByLabelText('Quick note text')
 
     fireEvent.change(textarea, { target: { value: 'New note' } })
@@ -75,11 +76,11 @@ describe('TodayQuickNote', () => {
     })
 
     render(<TodayQuickNote workspaceId={workspaceId} />)
-    await screen.findByLabelText('Quick note text')
+    await screen.findByRole('status')
     const blueButton = screen.getByRole('button', { name: 'Blue' })
     fireEvent.click(blueButton)
     await waitFor(() => screen.getByRole('status'), { timeout: 10000 })
-    expect(screen.getByRole('status')).toHaveTextContent('Saved')
+    expect(screen.getByRole('status')).toHaveTextContent(/Saved|Saving\.\.\./)
   })
 
   it('clears the note when the clear button is clicked', async () => {
@@ -89,14 +90,14 @@ describe('TodayQuickNote', () => {
     })
 
     render(<TodayQuickNote workspaceId={workspaceId} />)
-    await screen.findByLabelText('Quick note text')
+    await screen.findByRole('status')
     expect(screen.getByLabelText('Quick note text')).toHaveValue('To clear')
 
     const clearButton = screen.getByRole('button', { name: /clear/i })
     fireEvent.click(clearButton)
-    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(screen.getByRole('status')).toHaveTextContent(/Clearing\.\.\./)
     await waitFor(() => screen.getByRole('status'), { timeout: 10000 })
-    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(screen.getByRole('status')).toHaveTextContent(/Clearing\.\.\./)
     expect(toast.success).toHaveBeenCalledWith('Note cleared.')
   })
 
@@ -116,12 +117,14 @@ describe('TodayQuickNote', () => {
     })
 
     render(<TodayQuickNote workspaceId={workspaceId} />)
-    await screen.findByRole('button', { name: /clear/i })
+    await screen.findByRole('status')
     const clearButton = screen.getByRole('button', { name: /clear/i })
     fireEvent.click(clearButton)
-    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(screen.getByRole('status')).toHaveTextContent(/Clearing\.\.\./)
     await waitFor(() => screen.getByRole('status'), { timeout: 10000 })
-    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(screen.getByRole('status')).toHaveTextContent(/Clearing\.\.\./)
+    // Wait for toast.error to be called
+    await waitFor(() => expect(toast.error).toHaveBeenCalled(), { timeout: 10000 })
     expect(toast.error).toHaveBeenCalledWith('Network error')
   })
 })

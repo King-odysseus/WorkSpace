@@ -20,11 +20,13 @@ export default function TodayQuickNote({ workspaceId }) {
   useEffect(() => {
     if (!workspaceId) return undefined
     let cancelled = false
+    setStatus('Loading...')
     workspaceCall(workspaceId, 'personal/quick-note/', 'GET')
       .then(data => {
         if (cancelled) return
         setBody(data.note?.body || '')
         setColor(data.note?.color || 'yellow')
+        setStatus('Saved')
         setLoaded(true)
       })
       .catch(() => { if (!cancelled) setLoaded(true) })
@@ -37,8 +39,8 @@ export default function TodayQuickNote({ workspaceId }) {
       await workspaceCall(workspaceId, 'personal/quick-note/', 'PUT', fields)
       setStatus('Saved')
     } catch (failure) {
-      setStatus('')
       toast.error(failure.message || 'The note could not be saved.')
+      setStatus('')
     }
   }
   const change = event => {
@@ -51,12 +53,14 @@ export default function TodayQuickNote({ workspaceId }) {
   const clear = async () => {
     clearTimeout(timer.current)
     setBody('')
-    setStatus('')
+    setStatus('Clearing...')
     try {
       await workspaceCall(workspaceId, 'personal/quick-note/', 'DELETE')
       setColor('yellow')
+      setStatus('Saved')
       toast.success('Note cleared.')
     } catch (failure) {
+      setStatus('')
       toast.error(failure.message || 'The note could not be cleared.')
     }
   }
