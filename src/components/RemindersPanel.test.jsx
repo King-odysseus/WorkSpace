@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 import RemindersPanel from './RemindersPanel.jsx'
 
 const soon = new Date(Date.now() + 3600000).toISOString()

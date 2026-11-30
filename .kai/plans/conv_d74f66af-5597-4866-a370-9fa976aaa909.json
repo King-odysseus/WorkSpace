@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Run desktop build to verify Step 1 readiness",
+      "state": "done"
+    },
+    {
+      "text": "Create the desktop spike: Electron app, API client, Phase 0 report",
+      "state": "done"
+    },
+    {
+      "text": "Create typed read/write methods, CSRF handling, Origin/Referer headers",
+      "state": "done"
+    },
+    {
+      "text": "Create Phase 0 proof report with request headers, read/write results, CSRF decision",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-19T21:46:06.181Z"
+}

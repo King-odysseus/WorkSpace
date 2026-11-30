@@ -9,7 +9,9 @@
  */
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
+import * as verifier from './verify-web-unchanged.mjs'
 
 import {
   MOCKUP_MARKER,
@@ -500,6 +502,54 @@ describe('findMockupClassesInCss', () => {
     const hits = findMockupClassesInCss('.grid{display:grid}', appTokens, new Set(['max-w-[1240px]']))
 
     assert.deepEqual(hits, [])
+  })
+})
+
+/* ------------------------------------------------------------------ *
+ * The approved access exception must match content, not just a filename.
+ * These cases fail if the verifier widens that exception later.
+ * ------------------------------------------------------------------ */
+
+describe('approved access exception', () => {
+  const path = 'tasks/models.py'
+  const patch = 'diff --git a/tasks/models.py b/tasks/models.py\n+use_copilot\n'
+  const approved = new Map([[path, {
+    status: 'M',
+    sha256: createHash('sha256').update(patch).digest('hex'),
+  }]])
+
+  it('parses Git status separately from the protected path', () => {
+    assert.deepEqual(verifier.parseGitNameStatus([
+      'M\ttasks/models.py',
+      'A\ttasks/test_assistant_access.py',
+    ]), [
+      { status: 'M', path: 'tasks/models.py' },
+      { status: 'A', path: 'tasks/test_assistant_access.py' },
+    ])
+  })
+
+  it('allows the exact approved status, path, and patch', () => {
+    assert.equal(verifier.isApprovedAccessChange({ status: 'M', path, patch }, approved), true)
+  })
+
+  it('rejects an extra edit in an approved file', () => {
+    assert.equal(verifier.isApprovedAccessChange({ status: 'M', path, patch: `${patch}+unrelated edit\n` }, approved), false)
+  })
+
+  it('rejects a different protected file and a changed status', () => {
+    assert.equal(verifier.isApprovedAccessChange({ status: 'M', path: 'tasks/views.py', patch }, approved), false)
+    assert.equal(verifier.isApprovedAccessChange({ status: 'A', path, patch }, approved), false)
+  })
+
+  it('allows only the exact permission token in built content', () => {
+    const entries = [{ file: 'assets/SettingsView-a1.js', content: 'const keys=["use_copilot"]' }]
+    assert.deepEqual(verifier.unexpectedCopilotMatches(entries), [])
+    assert.equal(verifier.unexpectedCopilotMatches([
+      { ...entries[0], content: 'const keys=["use_copilot"],title="ZuriCopilot"' },
+    ]).length, 1)
+    assert.equal(verifier.unexpectedCopilotMatches([
+      { ...entries[0], content: 'const keys=[use_copilot]' },
+    ]).length, 1)
   })
 })
 

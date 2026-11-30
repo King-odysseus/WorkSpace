@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TeamDayPanel, { cellTone, hours, rebalanceHints } from './TeamDayPanel.jsx'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 afterEach(() => { vi.restoreAllMocks(); try { localStorage.clear() } catch { /* nothing to clear */ } })
 

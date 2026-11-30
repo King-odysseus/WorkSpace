@@ -9,7 +9,7 @@
 // has succeeded.
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, expect, it } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 import { toDateKey } from './lib/workspace-format.js'
 
 const session = {

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Add tests in SettingsView.test.jsx for location field",
+      "state": "done"
+    },
+    {
+      "text": "Run verification: backend tests, frontend build/tests",
+      "state": "active"
+    }
+  ],
+  "updatedAt": "2026-11-29T12:14:32.370Z"
+}

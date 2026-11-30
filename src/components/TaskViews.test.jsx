@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, it, vi } from 'vitest'
-import { mockApi } from '../test/setup-tests.js'
+import { mockApi } from '../test/setup-tests.jsx'
 import { AssigneePicker, TaskDetailDrawer } from './TaskViews.jsx'
 
 const task = {

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import PersonalPlanner from './PersonalPlanner.jsx'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 const planner = { id: 3, name: 'My day', position: 0, task_count: 2, created_at: '2026-09-01T08:00:00Z' }
 

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read quantity.js and check.test.js",
+      "state": "done"
+    },
+    {
+      "text": "Fix parseQuantity",
+      "state": "done"
+    },
+    {
+      "text": "Run the check",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T09:14:04.116Z"
+}

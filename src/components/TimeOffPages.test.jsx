@@ -5,7 +5,7 @@ import LeaveView, { describeSpan } from './LeaveView.jsx'
 import RequestsPanel from './RequestsPanel.jsx'
 import WhereWeWorkView, { summariseDay } from './WhereWeWorkView.jsx'
 import userEvent from '@testing-library/user-event'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 afterEach(() => { vi.restoreAllMocks() })
 

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Add workspace location to build_workspace_snapshot when actor_is_owner is true",
+      "state": "done"
+    },
+    {
+      "text": "Add daily_capacity_minutes and weekly_capacity_minutes to each member in PrivacyRegistry.__init__",
+      "state": "done"
+    },
+    {
+      "text": "Update action_instructions to tell Zuri to use location and team capacity with task rows",
+      "state": "done"
+    },
+    {
+      "text": "Create tasks/test_workspace_ai_snapshot_context.py with tests for owner vs non-owner snapshots",
+      "state": "done"
+    },
+    {
+      "text": "Run diagnostics to verify no errors after changes",
+      "state": "active"
+    }
+  ],
+  "updatedAt": "2026-11-30T02:18:42.271Z"
+}

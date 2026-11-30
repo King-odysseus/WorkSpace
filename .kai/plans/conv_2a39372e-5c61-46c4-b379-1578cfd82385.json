@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read slug.js and check.test.js",
+      "state": "done"
+    },
+    {
+      "text": "Implement slugify",
+      "state": "done"
+    },
+    {
+      "text": "Run node --test check",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T09:13:32.327Z"
+}

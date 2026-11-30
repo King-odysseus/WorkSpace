@@ -2,17 +2,21 @@
   "schemaVersion": 1,
   "items": [
     {
-      "text": "Fix failing test in TimeOffPages.test.jsx - expectedRequest assertion",
-      "state": "done"
+      "text": "1. In verify-web-unchanged.test.mjs, replace unused verifier and createHash imports with direct positive/negative tests",
+      "state": "active"
     },
     {
-      "text": "Run verification commands from desktop directory",
-      "state": "done"
+      "text": "2. In verify-web-unchanged.mjs, parse Git name-status and allow only approved access patch",
+      "state": "pending"
     },
     {
-      "text": "Commit and push changes if verification passes",
-      "state": "done"
+      "text": "3. Update Phase 1 and Phase 2 acceptance reports with fresh proof results",
+      "state": "pending"
+    },
+    {
+      "text": "4. Update Phase 3 acceptance report with live local-model turn and fresh check summaries",
+      "state": "pending"
     }
   ],
-  "updatedAt": "2026-11-19T15:40:04.858Z"
+  "updatedAt": "2026-11-19T20:15:53.518Z"
 }

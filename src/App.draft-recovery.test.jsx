@@ -8,7 +8,7 @@
 // (see App.test.jsx) and gives each scenario its own stubbed responses.
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, expect, it } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 import { readRecordDraft, recordDraftKey, writeRecordDraft } from './lib/record-drafts.js'
 
 const session = {

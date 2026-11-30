@@ -9,7 +9,7 @@
 // keyed by the query it asks with.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { expectRequest, mockApi } from './test/setup-tests.js'
+import { expectRequest, mockApi } from './test/setup-tests.jsx'
 
 // Chats is lazy-loaded, so its own view claims the hand-off on mount. Spying on
 // the stash is what proves the message id made it across rather than the view

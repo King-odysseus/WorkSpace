@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Explore project structure to identify areas without tests",
+      "state": "done"
+    },
+    {
+      "text": "Select a small untested component or utility module",
+      "state": "done"
+    },
+    {
+      "text": "Write test file for the selected component (parts.ts)",
+      "state": "done"
+    },
+    {
+      "text": "Add parts.ts to ipc/index.ts exports",
+      "state": "done"
+    },
+    {
+      "text": "Run tests and fix any failures",
+      "state": "done"
+    },
+    {
+      "text": "Report changed files and test results",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-28T17:54:20.705Z"
+}

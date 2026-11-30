@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Update docs/zuricopilot-plan.md line 552 - change streaming requirement",
+      "state": "pending"
+    },
+    {
+      "text": "Update docs/zuricopilot-plan.md line 553 - remove local run requirement",
+      "state": "pending"
+    },
+    {
+      "text": "Update desktop/reports/phase-3-acceptance.md - add local gate removal note",
+      "state": "pending"
+    },
+    {
+      "text": "Verify changes with git diff",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-28T13:10:38.834Z"
+}

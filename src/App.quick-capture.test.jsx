@@ -7,7 +7,7 @@
 // (see App.test.jsx) and every scenario shares it.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { expectRequest, mockApi } from './test/setup-tests.js'
+import { expectRequest, mockApi } from './test/setup-tests.jsx'
 
 const session = {
   user: {

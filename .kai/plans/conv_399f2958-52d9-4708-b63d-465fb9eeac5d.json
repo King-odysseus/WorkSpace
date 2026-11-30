@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read SettingsView.jsx, SettingsView.test.jsx, and setup-tests.jsx to understand current state and expectRequest signature",
+      "state": "done"
+    },
+    {
+      "text": "Implement/verify the owner-gated Workspace location form in SettingsView.jsx",
+      "state": "done"
+    },
+    {
+      "text": "Write/verify the focused tests in SettingsView.test.jsx",
+      "state": "done"
+    },
+    {
+      "text": "Run the focused test and fix only what it reports",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T14:47:28.169Z"
+}

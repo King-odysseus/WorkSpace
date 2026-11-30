@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Run tests to verify location field implementation",
+      "state": "done"
+    },
+    {
+      "text": "Fix failing test: trims leading/trailing spaces from location",
+      "state": "active"
+    },
+    {
+      "text": "Fix failing test: calls onWorkspaceLocationUpdated callback",
+      "state": "pending"
+    },
+    {
+      "text": "Verify build passes after changes",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-29T14:27:03.819Z"
+}

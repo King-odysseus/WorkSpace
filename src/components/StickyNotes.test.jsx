@@ -5,7 +5,7 @@ import PersonalPlanner from './PersonalPlanner.jsx'
 import TodayStickyNotes from './TodayStickyNotes.jsx'
 import TodayQuickNote from './TodayQuickNote.jsx'
 import { TaskProgressActions } from './TaskProgressBar.jsx'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); try { localStorage.clear() } catch { /* nothing to clear */ } })
 

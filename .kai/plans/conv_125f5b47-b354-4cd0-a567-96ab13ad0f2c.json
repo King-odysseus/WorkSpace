@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read existing views.py, urls.py, auth_views.py to understand patterns",
+      "state": "done"
+    },
+    {
+      "text": "Add workspace_location view in tasks/views.py with GET/POST support",
+      "state": "done"
+    },
+    {
+      "text": "Wire workspace_location in tasks/urls.py",
+      "state": "done"
+    },
+    {
+      "text": "Update user_payload in auth_views.py to include location for owners only",
+      "state": "done"
+    },
+    {
+      "text": "Create tasks/test_workspace_location.py with comprehensive tests",
+      "state": "done"
+    },
+    {
+      "text": "Run verification (tests, build) and commit changes",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T12:09:32.926Z"
+}

@@ -3149,6 +3149,18 @@ function App() {
         ),
       },
     }));
+  const updateWorkspaceLocation = (workspaceId, location) =>
+    setSession((current) => ({
+      ...current,
+      user: {
+        ...current.user,
+        workspaces: (current.user.workspaces || []).map((workspace) =>
+          String(workspace.id) === String(workspaceId)
+            ? { ...workspace, location }
+            : workspace,
+        ),
+      },
+    }));
   const setDefaultWorkspace = async (workspaceId) => {
     try {
       const response = await fetch("/api/auth/me/profile/", {
@@ -8123,6 +8135,9 @@ function WorkspaceView({
         onProfileUpdated={onProfileUpdated}
         onWorkspaceLogoUpdated={onWorkspaceLogoUpdated}
         onWorkspaceRenamed={onWorkspaceRenamed}
+        onWorkspaceLocationUpdated={(location) =>
+          updateWorkspaceLocation(currentWorkspace?.id, location)
+        }
         canManageMembers={canManageMembers}
         members={localData.members}
         membersLoading={workspaceLoading && localData.members.length === 0}

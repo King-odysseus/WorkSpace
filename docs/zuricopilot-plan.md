@@ -6,7 +6,7 @@ Rules in `Instruct.md` and `CLAUDE.md` override anything here if they conflict.
 Mockup reference: `copilot-mockup.html` and `src/mockups/copilot/` (design only, not product code).
 Look and feel reference: `DesignSystem.md` (project root). Read it before building any UI.
 
----
+---C:\Users\Mega-Mind\Documents\WebDev Projects\WorkSpace\docs\zuricopilot-plan.md
 
 ## 0. How to use this document
 

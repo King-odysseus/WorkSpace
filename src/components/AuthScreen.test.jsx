@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { AuthScreen, InvitationReview, NoWorkspaceScreen } from './AuthScreen.jsx'
-import { mockApi, expectRequest } from '../test/setup-tests.js'
+import { mockApi, expectRequest } from '../test/setup-tests.jsx'
 
 const renderScreen = (props = {}) => {
   const onAuthenticated = vi.fn()

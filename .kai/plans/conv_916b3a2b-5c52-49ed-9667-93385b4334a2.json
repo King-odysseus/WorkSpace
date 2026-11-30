@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Modify build_workspace_snapshot to include recent_struggles when actor_is_owner",
+      "state": "done"
+    },
+    {
+      "text": "Update action_instructions to tell Zuri about recent_struggles",
+      "state": "done"
+    },
+    {
+      "text": "Create test_workspace_ai_snapshot_struggles.py with tests",
+      "state": "done"
+    },
+    {
+      "text": "Run tests to verify implementation",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-30T08:21:25.317Z"
+}

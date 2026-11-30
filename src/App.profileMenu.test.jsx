@@ -6,7 +6,7 @@
 // rather than pinned to the viewport.
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { expectRequest, mockApi } from './test/setup-tests.js'
+import { expectRequest, mockApi } from './test/setup-tests.jsx'
 
 // main.jsx mounts itself at module scope, so each test needs a fresh module
 // registry or the second import does nothing against a torn-down DOM.

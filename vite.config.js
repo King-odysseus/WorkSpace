@@ -62,12 +62,12 @@ export default defineConfig({
   },
   // Component tests run against happy-dom rather than jsdom: jsdom's dependency
   // chain needs `require(esm)`, which Node 20.17 (the current local runtime) does
-  // not support. setup-tests.js registers jest-dom matchers and resets the fetch
+  // not support. setup-tests.jsx registers jest-dom matchers and resets the fetch
   // stub between tests, so no test leaks state into the next.
   test: {
     environment: 'happy-dom',
     globals: true,
-    setupFiles: './src/test/setup-tests.js',
+    setupFiles: './src/test/setup-tests.jsx',
     include: ['src/**/*.test.{js,jsx}'],
     restoreMocks: true,
     // The heaviest tests drive a whole view through user events and focus

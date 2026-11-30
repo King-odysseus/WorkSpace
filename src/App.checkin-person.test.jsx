@@ -2,7 +2,7 @@
 // counting the whole range, and the list shows only that person's check-ins.
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 
 const session = {
   user: {

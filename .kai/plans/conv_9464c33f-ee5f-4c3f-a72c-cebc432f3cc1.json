@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Review current changes and step criteria",
+      "state": "done"
+    },
+    {
+      "text": "Report the review result",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-20T13:31:47.773Z"
+}

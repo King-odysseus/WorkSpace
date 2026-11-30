@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import CreateWorkspaceDialog from "./CreateWorkspaceDialog.jsx";
-import { expectRequest, mockApi } from "../test/setup-tests.js";
+import { expectRequest, mockApi } from "../test/setup-tests.jsx";
 
 it("creates a named workspace and returns the refreshed session payload", async () => {
   const workspace = {

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Run web-build verification proof for Phase 3",
+      "state": "active"
+    },
+    {
+      "text": "Install/run a local model for live turn",
+      "state": "pending"
+    },
+    {
+      "text": "Record Phase 3 acceptance and sign off",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-27T21:58:05.589Z"
+}

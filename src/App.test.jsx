@@ -10,7 +10,7 @@
 // component-level test renders the shell.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { expectRequest, mockApi } from './test/setup-tests.js'
+import { expectRequest, mockApi } from './test/setup-tests.jsx'
 import { toDateKey } from './lib/workspace-format.js'
 import { syncVisualViewportVariables } from './lib/visual-viewport.js'
 

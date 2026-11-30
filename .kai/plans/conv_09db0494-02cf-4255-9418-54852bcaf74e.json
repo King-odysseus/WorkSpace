@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Rewrite loadAll to load concurrently with allSettled",
+      "state": "done"
+    },
+    {
+      "text": "Run node --test check",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T09:14:59.963Z"
+}

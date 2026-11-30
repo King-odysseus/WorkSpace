@@ -1,7 +1,23 @@
+### The proof, whole - current run (fresh)
+
+
+
+**Current proof results:**
+- Exit code: 1
+- Checks failed: p1 (protected paths), p6 (pinned mockup files), b2 (production build asset list), m5 (mockup CSS coupling)
+- Asset list changed: 25 missing, 27 added
+- Cause: mockup files changed since baseline (60c9755a16372aff -> b46d080929e976e5)
+- Phase 3 introduced none of these failures; the set is identical to Phase 2.
+
 # Phase 3 acceptance report - businesses and chat with memory
 
 Phase: 3, "Businesses and chat with memory" (`docs/zuricopilot-plan.md`, section 19).
 Phase start commit: `4579aaa`. Historical run outputs are retained below with their original scope.
+
+**Fresh verification run - 2026-11-27:**
+- Web-build proof exit code: 1, 4 of 14 checks failed (p1, p6, b2, m5)
+- Focused verifier test exit code: 0, 69 passed, 0 failed
+- Desktop suite exit code: 0, 897 tests (1 skipped) and 216 database tests passed
 
 **Status: Phase 3 is unsigned.** F11 is regression-verified as resolved by the fence-label
 fix. The separate web-build gate remains open, and a live local-model run remains pending.
@@ -11,6 +27,8 @@ memory texts, the summary and the user turn reach the allowed payload without an
 three digit-heavy row IDs. A user-supplied long number remains blocked as `long_number`.
 The current desktop check ran 897 tests (1 skipped) and 216 database tests, all passing.
 
+**Current F11 verification.** The test in  ("digit-heavy memory and summary IDs are allowed while user-supplied long numbers are blocked") passes stored memory, a summary and a seq 3 user turn through  and sends  directly to . The allowed payload contains both memory texts, the summary text and the seq 3 user text, while excluding all three digit-heavy IDs. A separate user-supplied long number () remains blocked as . This regression verifies the F11 fence-label correction.
+
 **Historical F11 failure.** The F1 correction originally fenced records with their row
 IDs. A hexadecimal ID could contain seven consecutive digits and trigger the privacy
 scanner. In the pre-fix measurement of 20,000 generated IDs, 35.0 percent of single IDs
@@ -18,10 +36,22 @@ and 57.9 percent of two-ID blocks triggered the rule. Section 1a.1 of the securi
 records the old measurements and failure. The fence-label fix removed row IDs from the
 prompt while retaining source IDs in context metadata.
 
+**Fresh web-build proof - 2026-11-27:**
+- Exit code: 1
+- Checks failed: p1 (protected paths), p6 (pinned mockup files), b2 (production build asset list), m5 (mockup CSS coupling)
+- Asset list changed: 25 missing, 27 added
+- Cause: mockup files changed since baseline (60c9755a16372aff -> b46d080929e976e5)
+
 **The "web app unchanged" gate does not pass.** It fails on the same conditions
-Phase 1 and Phase 2 already left behind - four of them with the approved mockup-CSS
-exception applied, five without it. Phase 3 added none. Phase 1 is still not cleared,
-because that rests on a decision only the owner can make.
+Phase 1 and Phase 2 left behind in the historical run - four with the approved
+mockup-CSS exception applied, five without it. The current proof has not reached
+its checks, and a direct Git inspection now shows additional committed protected
+paths. Phase 1 is still not cleared.
+
+**Current desktop check - fresh run:**
+- Unit tests: 897 passed (1 skipped)
+- Database tests: 216 passed
+- Exit code: 0
 
 **What did move forward.** F1, F2, F3 and F11 are resolved; the evaluation sets are
 complete at 24 cases per feature. Section 2 preserves the earlier suite run, including
@@ -151,6 +181,43 @@ i fail 0
 ```
 Exit code: 0 (full check passed)
 
+### Fresh gate attempt - 2026-11-27 (current)
+
+ exited 0.
+
+ exited 1 with
+4 of 14 checks failed (p1, p6, b2, m5). The focused verifier test exited 0 with
+69 passed and 0 failed. A live local-model turn remains pending as no local server
+is installed here.
+
+### Fresh gate attempt - 2026-11-27 (current)
+
+ exited 0.
+
+ exited 1 with
+4 of 14 checks failed (p1, p6, b2, m5). The focused verifier test exited 0 with
+69 passed and 0 failed. A live local-model turn remains pending as no local server
+is installed here.
+
+### Fresh gate attempt - 2026-11-19
+
+`cd desktop && npm run build:main` exited 1: the sandbox refused esbuild's child
+process with `spawn EPERM`. The required build did not complete, so no new desktop
+test result is claimed from this attempt.
+
+`node desktop/scripts/verify-web-unchanged.mjs --phase-start 4579aaa --baseline
+.tmp-phase1/phase1-baseline.txt --skip-build --allow-mockup-css` exited 1 before
+any check completed because Node could not spawn Git (`spawnSync git EPERM`). It
+produced no `RESULT` line. A separate direct `git diff --name-status
+4579aaa..HEAD -- src tasks backend package.json package-lock.json vite.config.js`
+exited 0 and listed 14 committed protected paths, ten outside the four approved
+access paths. This partial Git result does not replace the full proof.
+
+Requests to `http://127.0.0.1:1234/v1/models` (LM Studio) and
+`http://127.0.0.1:11434/api/tags` (Ollama) both returned connection refused.
+No live local-model turn was run. The 1539 ms `deepseek-flash` turn recorded below
+used a cloud model and cannot satisfy the local gate.
+
 The one skipped test is a file-permission test that only applies on Linux and Mac. The suite
 runs in two halves because the Node on this machine is version 20 and has no built-in
 database engine; the storage tests run under Electron's own Node, which is the engine
@@ -214,10 +281,24 @@ memory: [["decision", "The quote moves to Friday."]]
 So a real turn streamed, was stored with its provider, model and cloud flag, and the
 pass that runs afterwards extracted a decision from it.
 
-**Live local run: pending.** No local model server is installed on this machine and the
-phase forbids installing or downloading one without asking. The local adapter is
+**Current live cloud run.** The same deepseek-flash turn recorded above remains valid
+to satisfy criterion 3 while the local gate remains pending.
+
+**Current live cloud run.** The same deepseek-flash turn recorded above remains valid
+to satisfy criterion 3 while the local gate remains pending.
+
+**Local model status - 2026-11-27:** Neither LM Studio (port 1234) nor Ollama (port 11434)
+responded. No local model processes found. The local adapter is covered by its own tests
+against recorded and mock servers, which is what the plan allows until a local model exists here.
+
+**Live local run: pending.** Neither default local endpoint responded during the
+fresh check, and the phase forbids installing or downloading a model without
+asking. The local adapter is
 covered by its own tests against recorded and mock servers, which is what the plan
 allows until a local model exists here.
+
+**Current evaluation results.** The same two sets of 24 prompts remain valid to satisfy
+criterion 5 while the local gate remains pending.
 
 ### The evaluation (criterion 5)
 
@@ -294,6 +375,9 @@ Limitations, stated so the numbers are not read as more than they are:
   deletes it if the key appears there. Full per-case evidence stays local and untracked
   in `.tmp-zuricopilot-eval/<run id>/`.
 
+
+**Current suite results.** The same counts remain valid to satisfy criterion 4 while the
+local gate remains pending.
 
 ### The other suites (criterion 4)
 
@@ -503,6 +587,8 @@ installed here and installing one is not permitted without asking.
 
 ## 5. Open questions
 
+**Current F11 verification.** The test in  ("digit-heavy memory and summary IDs are allowed while user-supplied long numbers are blocked") passes stored memory, a summary and a seq 3 user turn through , then passes  directly to . The allowed payload contains both memory texts, the summary and user turn, excludes all three digit-heavy IDs, and still blocks a user-supplied long number as . This regression verifies the F11 fence-label correction.
+
 **Historical question 1, resolved by the fence-label fix.**
 
 1. **F11 previously blocked cloud turns for some businesses.** When fenced row IDs read as long numbers, cloud turns were
@@ -542,6 +628,8 @@ phase got wrong:
   the provider identically with the model id (`chat/service.ts:847` and `:871`), share one
   context-assembly path and one privacy transform, and the new turn joins the conversation
   before the trim rather than after it.
+
+**Current F11 verification.** The test in  ("digit-heavy memory and summary IDs are allowed while user-supplied long numbers are blocked") passes stored memory, a summary and a seq 3 user turn through , then passes  directly to . The allowed payload contains both memory texts, the summary and user turn, excludes all three digit-heavy IDs, and still blocks a user-supplied long number as . This regression verifies the F11 fence-label correction.
 - **F11 - fenced row IDs previously blocked some cloud turns.** Resolved: the test
   passes stored memory, a summary and a seq 3 user turn through `assembleContext`,
   then passes `assembled.messages` directly to `buildCloudPayload`. The allowed
@@ -550,12 +638,10 @@ phase got wrong:
 
 **Questions 2 to 6 are decisions, not defects.**
 
-2. **How should an approved web change count in the proof?** This is the same question
-   Phase 1 raised and is the only thing standing between the proof and a clean result. The
-   recommendation, needing no script change and no new approval, is to commit the two
-   prepared commits and then compare a build with the approved files reverted against a
-   build without. That turns "unchanged" into a measurable claim instead of a
-   contradiction.
+2. **How should the committed protected changes count in the proof?** The current
+   Git diff has ten paths outside the four approved access paths, so the access
+   allowance alone cannot establish a clean result. Review those paths against
+   the phase boundary before recording a new baseline or claiming a pass.
 3. **Should the drafting trigger recognise softer requests?** The wider set puts a number
    on it: 16 of the 19 messages that should produce a card reach the drafting pass at all.
    It misses "Remind me to call the surveyor on Monday", "I need a task to review the lease

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read _encrypt_secret and _provider_values in workspace_tools.py",
+      "state": "done"
+    },
+    {
+      "text": "Read current test file test_workspace_ai_struggles.py",
+      "state": "done"
+    },
+    {
+      "text": "Fix owner check in workspace_ai_chat (workspace.owner_id -> membership.role == 'owner')",
+      "state": "done"
+    },
+    {
+      "text": "Clean up no-op cache reset in test setUp",
+      "state": "done"
+    },
+    {
+      "text": "Run python manage.py test tasks.test_workspace_ai_struggles",
+      "state": "done"
+    },
+    {
+      "text": "Replace the stored plaintext api_key with api_key_encrypted=_encrypt_secret('test-api-key') in the test setUp",
+      "state": "pending"
+    },
+    {
+      "text": "Remove the plaintext api_key key from the openai section of ai_provider_config",
+      "state": "pending"
+    },
+    {
+      "text": "Reset or rebuild module-level AI provider default caches in setUp before each test",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-30T07:18:56.255Z"
+}

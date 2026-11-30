@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import DayPlanNote, { buildPlanPrompt } from './DayPlanNote.jsx'
 import { requestDayPlan } from '../lib/day-plan-navigation.js'
 import { parsePlan } from '../lib/day-plan-parse.js'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 afterEach(() => { vi.restoreAllMocks(); try { localStorage.clear() } catch { /* nothing to clear */ } })
 

@@ -8,7 +8,7 @@
 // are tested here.
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, expect, it } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 
 const session = {
   user: {

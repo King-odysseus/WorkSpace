@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read _encrypt_secret in workspace_tools.py to understand encryption",
+      "state": "done"
+    },
+    {
+      "text": "Update test setUp to use api_key_encrypted instead of plaintext api_key",
+      "state": "done"
+    },
+    {
+      "text": "Reset AI provider caches in setUp before each test",
+      "state": "active"
+    },
+    {
+      "text": "Run tests and verify first test passes with 200 status",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-30T02:48:01.068Z"
+}

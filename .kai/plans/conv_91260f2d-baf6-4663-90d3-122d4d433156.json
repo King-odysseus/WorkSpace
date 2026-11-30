@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Rewrite daysBetween using UTC and validate dates",
+      "state": "done"
+    },
+    {
+      "text": "Run node --test tasks/07-days/check.test.js",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T09:15:59.566Z"
+}

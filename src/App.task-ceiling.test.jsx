@@ -10,7 +10,7 @@
 // loader gives up, and what it says about that is the thing under test.
 import { screen, waitFor } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 
 const session = {
   user: {

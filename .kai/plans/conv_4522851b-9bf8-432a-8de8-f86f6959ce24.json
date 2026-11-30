@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Understand where 'business' lives in the codebase",
+      "state": "done"
+    },
+    {
+      "text": "Ask clarifying questions about location type, placement, and which 'business'",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T10:06:57.664Z"
+}

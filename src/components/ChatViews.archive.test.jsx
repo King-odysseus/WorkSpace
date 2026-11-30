@@ -6,7 +6,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { ChatWorkspaceView } from './ChatViews.jsx'
-import { mockApi } from '../test/setup-tests.js'
+import { mockApi } from '../test/setup-tests.jsx'
 
 const workspaceId = 4
 const currentUserId = 1

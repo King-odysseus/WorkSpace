@@ -56,7 +56,7 @@ beforeEach(() => {
  *   Keys are matched as substrings of the request URL, longest key first.
  * @returns {import('vitest').Mock} the mock, for asserting on calls.
  */
-export function mockApi(routes) {
+export const mockApi = vi.fn(function mockApi(routes) {
   // Every mutating call funnels through getCsrfToken(), which fetches this
   // endpoint when the cookie is absent. Stubbing it here keeps that plumbing out
   // of individual tests; a test may still override it by naming it explicitly.
@@ -80,13 +80,17 @@ export function mockApi(routes) {
   })
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
-}
+})
 
-/** Assert a request was made to a URL containing `fragment`, optionally with a method. */
-export function expectRequest(fetchMock, fragment, method) {
+/** Assert a request was made to a URL containing `fragment`, optionally with a method and expected body. */
+export function expectRequest(fetchMock, fragment, method, expectedBody) {
   const call = fetchMock.mock.calls.find(([url, init = {}]) =>
     String(url).includes(fragment) && (!method || (init.method || 'GET') === method)
   )
   expect(call, `expected a ${method || 'GET'} request to ${fragment}`).toBeTruthy()
+  if (expectedBody) {
+    const body = JSON.parse(call[1]?.body || '{}')
+    expect(body).toEqual(expectedBody)
+  }
   return call
 }

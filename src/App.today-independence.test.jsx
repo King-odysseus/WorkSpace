@@ -8,7 +8,7 @@
 // This file holds the slow endpoints open and makes the app prove both halves.
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, expect, it, vi } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 
 const session = {
   user: {

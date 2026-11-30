@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { MyTasksView, ProjectRiskIssuePanel, TeamBoardView, TodayDashboard } from './BoardViews.jsx'
 import { toDateKey } from '../lib/workspace-format.js'
 import { takePendingDirectMessage } from '../lib/chat-navigation.js'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 const noop = vi.fn()
 

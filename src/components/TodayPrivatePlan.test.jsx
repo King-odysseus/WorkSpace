@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { mockApi } from '../test/setup-tests.js'
+import { mockApi } from '../test/setup-tests.jsx'
 import TodayPrivatePlan from './TodayPrivatePlan.jsx'
 import FirstSessionChecklist from './FirstSessionChecklist.jsx'
 

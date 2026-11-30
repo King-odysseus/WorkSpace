@@ -71,6 +71,29 @@ export const DEFAULT_PHASE_START = '1e67a947e2de1f19fec0f8b524e382a6c1f638c5'
 export const PROTECTED_PATHS = ['src', 'tasks', 'backend', 'package.json', 'package-lock.json', 'vite.config.js']
 export const UNEXPECTED_CONFIG_VARIANTS = ['vite.config.ts', 'vite.config.mjs', 'vite.config.cjs']
 
+// SHA-256 of each exact approved patch from 4579aaa. A filename alone is not
+// enough: later edits to one of these files must still fail the web proof.
+export const APPROVED_ACCESS_PATCHES = new Map([
+  ['tasks/models.py', { status: 'M', sha256: '395b8a2ba0d646bb0682dd0ceaa720905c536cd856f7d225e79d011b6e3a9f00' }],
+  ['tasks/test_assistant_access.py', { status: 'A', sha256: '4de5d2d2d21da6e5f18f76047685fee7c0d7da1e7cbd85906bedfc7c156f3e5a' }],
+  ['src/components/SettingsView.jsx', { status: 'M', sha256: 'f1e5a6bd3d096ecd55320415e38dcfb034db3f7b5a2d1f88847a76e05596ef25' }],
+  ['src/App.settings-access.test.jsx', { status: 'M', sha256: '0c088145bb88447c878bbd0c099f9527f6fa55cce54d72568ee4b21c87a62cb4' }],
+])
+
+export function parseGitNameStatus (lines) {
+  return (lines || []).map(line => {
+    const [status = '', ...paths] = line.split('\t')
+    return { status, path: paths.length === 1 ? normalisePath(paths[0]) : '' }
+  })
+}
+
+export function isApprovedAccessChange (change, approved = APPROVED_ACCESS_PATCHES) {
+  if (!change || typeof change.path !== 'string' || typeof change.patch !== 'string') return false
+  const expected = approved.get(normalisePath(change.path))
+  if (!expected || change.status !== expected.status) return false
+  return createHash('sha256').update(change.patch).digest('hex') === expected.sha256
+}
+
 // Files that were already untracked when Phase 0 started, recorded in
 // desktop/reports/phase-0.md section 1. They are mockups, they are not build
 // inputs, and check 4 proves the second point. Anything else untracked under a
@@ -180,6 +203,16 @@ export function findCopilotMatches (entries) {
     }
   }
   return hits
+}
+
+/** Ignore only the approved permission token, then scan the remaining output. */
+export function unexpectedCopilotMatches (entries) {
+  return findCopilotMatches((entries || []).map(entry => ({
+    ...entry,
+    content: typeof entry.content === 'string'
+      ? entry.content.replaceAll('"use_copilot"', '')
+      : entry.content,
+  })))
 }
 
 /**
@@ -453,6 +486,26 @@ function gitChangedFiles (args) {
     .filter(Boolean)
 }
 
+function gitPatch (diffArgs, file) {
+  const result = run('git', ['diff', '--no-ext-diff', '--no-color', ...diffArgs, '--', file], { shell: false })
+  if (result.error || result.status !== 0) {
+    throw new Error(`git diff for ${file} failed: ${result.error?.message || (result.stderr || '').trim()}`)
+  }
+  return String(result.stdout || '')
+}
+
+function unexpectedProtectedChanges (changes, diffArgs) {
+  return changes.filter(change => {
+    const expected = APPROVED_ACCESS_PATCHES.get(change.path)
+    if (!expected || change.status !== expected.status) return true
+    return !isApprovedAccessChange({ ...change, patch: gitPatch(diffArgs, change.path) })
+  })
+}
+
+function changedPaths (changes) {
+  return changes.map(change => `${change.status} ${change.path || '(rename)'}`).join(', ')
+}
+
 function parseArgs (argv) {
   const options = {
     phaseStart: DEFAULT_PHASE_START,
@@ -599,9 +652,9 @@ function main () {
   let unstaged = []
   let untracked = []
   try {
-    committed = gitChangedFiles(['diff', '--name-status', `${options.phaseStart}..HEAD`, '--', ...protectedPaths])
-    staged = gitChangedFiles(['diff', '--cached', '--name-status', '--', ...protectedPaths])
-    unstaged = gitChangedFiles(['diff', '--name-status', '--', ...protectedPaths])
+    committed = parseGitNameStatus(gitChangedFiles(['diff', '--name-status', `${options.phaseStart}..HEAD`, '--', ...protectedPaths]))
+    staged = parseGitNameStatus(gitChangedFiles(['diff', '--cached', '--name-status', '--', ...protectedPaths]))
+    unstaged = parseGitNameStatus(gitChangedFiles(['diff', '--name-status', '--', ...protectedPaths]))
     untracked = gitChangedFiles(['ls-files', '--others', '--exclude-standard', '--', ...protectedPaths])
   } catch (error) {
     console.error(`  ERROR  ${error.message}`)
@@ -609,14 +662,25 @@ function main () {
   }
 
   const label = protectedPaths.join(', ')
-  printCheck(checks, 'p1', committed.length === 0,
-    committed.length === 0
-      ? `committed diff ${options.phaseStart.slice(0, 7)}..HEAD is empty for ${label}`
-      : `committed diff ${options.phaseStart.slice(0, 7)}..HEAD touches ${committed.join(', ')}`)
-  printCheck(checks, 'p2', staged.length === 0,
-    staged.length === 0 ? 'staged changes are empty for the same paths' : `staged changes: ${staged.join(', ')}`)
-  printCheck(checks, 'p3', unstaged.length === 0,
-    unstaged.length === 0 ? 'unstaged changes are empty for the same paths' : `unstaged changes: ${unstaged.join(', ')}`)
+  let unexpectedCommitted
+  let unexpectedStaged
+  let unexpectedUnstaged
+  try {
+    unexpectedCommitted = unexpectedProtectedChanges(committed, [String(`${options.phaseStart}..HEAD`)])
+    unexpectedStaged = unexpectedProtectedChanges(staged, ['--cached'])
+    unexpectedUnstaged = unexpectedProtectedChanges(unstaged, [])
+  } catch (error) {
+    console.error(`  ERROR  ${error.message}`)
+    return 2
+  }
+  printCheck(checks, 'p1', unexpectedCommitted.length === 0,
+    unexpectedCommitted.length === 0
+      ? `committed diff ${options.phaseStart.slice(0, 7)}..HEAD has only exact approved access patches for ${label}`
+      : `committed diff ${options.phaseStart.slice(0, 7)}..HEAD touches ${changedPaths(unexpectedCommitted)}`)
+  printCheck(checks, 'p2', unexpectedStaged.length === 0,
+    unexpectedStaged.length === 0 ? 'staged changes are empty or exact approved access patches' : `staged changes: ${changedPaths(unexpectedStaged)}`)
+  printCheck(checks, 'p3', unexpectedUnstaged.length === 0,
+    unexpectedUnstaged.length === 0 ? 'unstaged changes are empty or exact approved access patches' : `unstaged changes: ${changedPaths(unexpectedUnstaged)}`)
 
   const unexpectedUntracked = untracked.filter(file => !isKnownUntracked(file))
   const knownUntracked = untracked.filter(file => isKnownUntracked(file))
@@ -731,12 +795,12 @@ function main () {
     const content = TEXT_EXTENSIONS.has(extension) ? readText(path.join(DIST_DIR, file)) : null
     return { file, content }
   })
-  const copilotHits = findCopilotMatches(entries)
-  printCheck(checks, 'd1', copilotHits.length === 0,
-    copilotHits.length === 0
-      ? `scanned ${entries.length} files in dist/; none mention copilot in name or text`
-      : `Copilot content found: ${copilotHits.map(hit => `${hit.file} (${hit.kind})`).join(', ')}`)
-  for (const hit of copilotHits) {
+  const unexpectedCopilot = unexpectedCopilotMatches(entries)
+  printCheck(checks, 'd1', unexpectedCopilot.length === 0,
+    unexpectedCopilot.length === 0
+      ? `scanned ${entries.length} files in dist/; only the approved permission token may mention copilot`
+      : `Copilot content found: ${unexpectedCopilot.map(hit => `${hit.file} (${hit.kind})`).join(', ')}`)
+  for (const hit of unexpectedCopilot) {
     if (hit.line) console.log(`        ${hit.file}: ${hit.line}`)
   }
   console.log('')

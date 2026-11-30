@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatWorkspaceView } from './ChatViews.jsx'
-import { mockApi } from '../test/setup-tests.js'
+import { mockApi } from '../test/setup-tests.jsx'
 import { requestChatThread, takePendingChatThread } from '../lib/chat-navigation.js'
 
 const workspaceId = 4

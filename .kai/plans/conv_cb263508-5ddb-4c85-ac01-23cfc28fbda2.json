@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Add workspace_location view to tasks/views.py with GET and POST support",
+      "state": "done"
+    },
+    {
+      "text": "Import workspace_location in tasks/urls.py and add route",
+      "state": "done"
+    },
+    {
+      "text": "Update user_payload in tasks/auth_views.py to include location for owners only",
+      "state": "done"
+    },
+    {
+      "text": "Create tasks/test_workspace_location.py with owner/member/manager tests",
+      "state": "done"
+    },
+    {
+      "text": "Fix location field to return None instead of empty string",
+      "state": "active"
+    },
+    {
+      "text": "Fix duplicate membership errors in tests",
+      "state": "pending"
+    },
+    {
+      "text": "Run backend tests to verify the new endpoint and model",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-29T11:00:21.170Z"
+}

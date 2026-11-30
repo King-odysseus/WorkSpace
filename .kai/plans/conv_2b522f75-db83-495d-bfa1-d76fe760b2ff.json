@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read src/main.jsx to find updateWorkspaceName and the SettingsView rendering",
+      "state": "done"
+    },
+    {
+      "text": "Add updateWorkspaceLocation next to updateWorkspaceName",
+      "state": "done"
+    },
+    {
+      "text": "Pass onWorkspaceLocationUpdated to SettingsView on the Settings screen",
+      "state": "done"
+    },
+    {
+      "text": "Verify with diagnostics/tests",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T14:52:41.463Z"
+}

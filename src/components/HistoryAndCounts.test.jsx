@@ -5,7 +5,7 @@ import RequestsPanel from './RequestsPanel.jsx'
 import LeaveView from './LeaveView.jsx'
 import MemosView from './MemosView.jsx'
 import { NavCountsFeeder } from '../lib/use-nav-counts.js'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 
 afterEach(() => { vi.restoreAllMocks() })
 

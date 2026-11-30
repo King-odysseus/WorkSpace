@@ -10,9 +10,22 @@
       "at": "2026-11-14T14:39:54.675Z",
       "stepId": "committed",
       "title": "Save your first checkpoint"
+    },
+    {
+      "at": "2026-11-19T21:41:32.796Z",
+      "stepId": "understood",
+      "title": "Understand a piece of the code"
+    },
+    {
+      "at": "2026-11-19T21:41:32.796Z",
+      "stepId": "tested",
+      "title": "Have a way to check your work"
     }
   ],
-  "narrative": null,
-  "narrativeFor": "",
-  "narrativeAt": null
+  "narrative": {
+    "headline": "You're ready to commit your uncommitted changes.",
+    "explanation": "You've set up the project under version control, saved a checkpoint, studied a piece of the code, and confirmed there's a way to check your work. The project is mostly JavaScript and Python, spread across a desktop app, a src folder, and task files, and it already has tests to catch mistakes.\n\nThe next step is to commit the changes you have. Right now 17 files have been edited but not saved into the project's history. Committing means recording those edits as one save point, so you can return to this state later. After that, the only remaining step is to confirm everything is in order, which is what closes out this part of the work."
+  },
+  "narrativeFor": "clean",
+  "narrativeAt": "2026-11-20T09:54:51.092Z"
 }

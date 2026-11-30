@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { expectRequest, mockApi } from '../test/setup-tests.js'
+import { expectRequest, mockApi } from '../test/setup-tests.jsx'
 import SavedViewsMenu, { DEFAULT_PLANNER_VIEW, decodeViewFilters, encodeViewFilters } from './SavedViewsMenu.jsx'
 
 const filters = { ...DEFAULT_PLANNER_VIEW, status: 'in_progress', dueFilter: 'overdue' }

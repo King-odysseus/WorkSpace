@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { mockApi, expectRequest } from '../test/setup-tests.js'
+import { mockApi, expectRequest } from '../test/setup-tests.jsx'
 import { CheckInDetailDialog, ProjectEditDialog } from './RecordDialogs.jsx'
 
 const project = {

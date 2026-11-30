@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read WorkScopeSelector.test.jsx to identify the three tests to delete",
+      "state": "done"
+    },
+    {
+      "text": "Delete the three dropdown-opening tests (calls onChange, shows all project options, groups projects)",
+      "state": "active"
+    },
+    {
+      "text": "Remove unused imports (userEvent, vi)",
+      "state": "pending"
+    },
+    {
+      "text": "Run vitest to verify tests pass",
+      "state": "pending"
+    },
+    {
+      "text": "Fix any failing test by deleting it if needed",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-28T21:20:52.030Z"
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read tasks/workspace_tools.py to understand current structure",
+      "state": "done"
+    },
+    {
+      "text": "Add _needs_area_search helper function",
+      "state": "done"
+    },
+    {
+      "text": "Add _web_search_results helper function using urlrequest",
+      "state": "done"
+    },
+    {
+      "text": "Update workspace_ai_chat to call area search helpers",
+      "state": "done"
+    },
+    {
+      "text": "Create tasks/test_workspace_ai_web_search.py with tests",
+      "state": "done"
+    },
+    {
+      "text": "Run diagnostics to verify no errors",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-30T02:34:26.866Z"
+}

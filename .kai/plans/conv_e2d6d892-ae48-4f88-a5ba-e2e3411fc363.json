@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read Workspace model to see current fields",
+      "state": "done"
+    },
+    {
+      "text": "Add location field to Workspace model",
+      "state": "done"
+    },
+    {
+      "text": "Run makemigrations for tasks app",
+      "state": "done"
+    },
+    {
+      "text": "Verify migration file was created correctly",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T10:29:13.141Z"
+}

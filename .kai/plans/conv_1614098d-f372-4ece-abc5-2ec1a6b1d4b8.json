@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Find a small part of the project without tests",
+      "state": "done"
+    },
+    {
+      "text": "Add a test for WorkScopeSelector component",
+      "state": "done"
+    },
+    {
+      "text": "Run tests and fix any issues",
+      "state": "active"
+    },
+    {
+      "text": "Report which files were changed",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-28T16:19:52.433Z"
+}

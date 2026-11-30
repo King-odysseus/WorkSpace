@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProjectCostBudgetPanel } from './BoardViews.jsx'
-import { mockApi, expectRequest } from '../test/setup-tests.js'
+import { mockApi, expectRequest } from '../test/setup-tests.jsx'
 
 const project = { id: 4, name: 'Apollo', budget_amount: '1000.00', budget_currency: 'USD' }
 

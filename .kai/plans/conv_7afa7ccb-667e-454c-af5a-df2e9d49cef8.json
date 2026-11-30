@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Add location CharField to Workspace model + generate migration",
+      "state": "pending"
+    },
+    {
+      "text": "Owner-only location endpoint + URL + owner-only serialization + backend tests",
+      "state": "pending"
+    },
+    {
+      "text": "Location input in SettingsView (owner-only) + frontend test",
+      "state": "pending"
+    },
+    {
+      "text": "Full-suite regression verification",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-29T10:20:58.370Z"
+}

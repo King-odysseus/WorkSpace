@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import NotificationPermissionPrompt from './NotificationPermissionPrompt.jsx'
-import { mockApi, expectRequest } from '../test/setup-tests.js'
+import { mockApi, expectRequest } from '../test/setup-tests.jsx'
 
 function setup(permission = 'default', saveStatus = 201, options = {}) {
   const requestPermission = vi.fn(async () => { Notification.permission = 'granted'; return 'granted' })

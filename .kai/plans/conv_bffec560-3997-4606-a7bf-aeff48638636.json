@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read chat backend (workspace_tools.py) to understand AI_SYSTEM_PROMPT and chat flow",
+      "state": "active"
+    },
+    {
+      "text": "Read chat frontend (WorkspaceTools.jsx) and location/capacity model fields",
+      "state": "pending"
+    },
+    {
+      "text": "Find real test/build commands and existing test structure",
+      "state": "pending"
+    },
+    {
+      "text": "Write the task split as JSON",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-30T01:27:50.721Z"
+}

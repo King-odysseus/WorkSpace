@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Add ai_struggles field to WorkspaceSetting in tasks/models.py",
+      "state": "done"
+    },
+    {
+      "text": "Create migration for ai_struggles field",
+      "state": "done"
+    },
+    {
+      "text": "Update parse_provider_response in tasks/ai_actions.py to handle struggles",
+      "state": "done"
+    },
+    {
+      "text": "Update action_instructions in tasks/ai_actions.py to guide struggles entry",
+      "state": "done"
+    },
+    {
+      "text": "Update workspace_ai_chat in tasks/workspace_tools.py to merge struggles",
+      "state": "done"
+    },
+    {
+      "text": "Create tests in tasks/test_workspace_ai_struggles.py",
+      "state": "done"
+    },
+    {
+      "text": "Run tests to verify implementation",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-30T08:16:32.584Z"
+}

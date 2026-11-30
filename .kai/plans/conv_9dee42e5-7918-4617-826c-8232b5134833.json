@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read current state of model, migration, urls, view, auth payload, and test",
+      "state": "done"
+    },
+    {
+      "text": "Run the workspace location test to see if anything fails",
+      "state": "done"
+    },
+    {
+      "text": "Fix code only where the check reports a failure",
+      "state": "done"
+    },
+    {
+      "text": "Re-run tests and confirm they pass",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T14:38:48.501Z"
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Read SettingsView.jsx location form and isOwner gating",
+      "state": "active"
+    },
+    {
+      "text": "Read SettingsView.test.jsx owner-only tests",
+      "state": "pending"
+    },
+    {
+      "text": "Check backend model/migration/endpoint for location and 403",
+      "state": "pending"
+    },
+    {
+      "text": "Check setup-tests.jsx expectRequest signature",
+      "state": "pending"
+    },
+    {
+      "text": "Verify location excluded from shared workspace data",
+      "state": "pending"
+    },
+    {
+      "text": "Write review verdict",
+      "state": "pending"
+    }
+  ],
+  "updatedAt": "2026-11-29T14:48:14.815Z"
+}

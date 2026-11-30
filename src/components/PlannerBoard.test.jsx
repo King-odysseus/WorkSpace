@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import PlannerBoard from './PlannerBoard.jsx'
 import { TaskProgressActions } from './TaskProgressBar.jsx'
 import { toDateKey } from '../lib/workspace-format.js'
-import { mockApi } from '../test/setup-tests.js'
+import { mockApi } from '../test/setup-tests.jsx'
 
 const renderPlanner = (props = {}) => render(
   <PlannerBoard

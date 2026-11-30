@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { expectRequest, mockApi } from "./test/setup-tests.js";
+import { expectRequest, mockApi } from "./test/setup-tests.jsx";
 
 const session = {
   user: {

@@ -11,7 +11,7 @@
 // summary-only path for the whole test. Widening either stub hides the bug again.
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 import { toDateKey } from './lib/workspace-format.js'
 
 const session = {

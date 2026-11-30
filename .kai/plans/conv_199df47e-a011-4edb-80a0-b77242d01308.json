@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "items": [
+    {
+      "text": "Run git diff for SettingsView.jsx and App.settings-access.test.jsx",
+      "state": "done"
+    },
+    {
+      "text": "Run git diff for verify-web-unchanged.mjs and test file",
+      "state": "done"
+    },
+    {
+      "text": "Run git status to capture final raw output",
+      "state": "done"
+    },
+    {
+      "text": "Report exit codes and confirm no changes were made",
+      "state": "done"
+    }
+  ],
+  "updatedAt": "2026-11-29T08:23:18.763Z"
+}

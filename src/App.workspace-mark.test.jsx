@@ -4,7 +4,7 @@
 // site that is added later and missed shows up here.
 import { screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { mockApi } from './test/setup-tests.js'
+import { mockApi } from './test/setup-tests.jsx'
 
 const sessionWith = (workspace) => ({
   user: {
