@@ -177,7 +177,7 @@ class ZuriEditActionTests(_ZuriCase):
         task = Task.objects.create(workspace=self.workspace, title='Post', project_ref=project, project='Website', bucket='Backlog')
         result = self.propose({'kind': 'task.update', 'arguments': {'task_id': task.id, 'bucket': 'publicity'}})
         [proposal] = result['pending_actions']
-        self.assertIn('to bucket "Publicity"', proposal['summary'])
+        self.assertIn('bucket: Publicity, workstream: New Strategy, project: none', proposal['summary'])
         self.assertEqual(self.confirm(proposal['id']).status_code, 200)
         task.refresh_from_db()
         self.assertEqual(task.bucket, 'Publicity')
@@ -292,4 +292,48 @@ class ZuriConfirmButtonTests(_ZuriCase):
         self.assertIn('Not prepared, so not on the Confirm card:', result['answer'])
         self.assertIn('There is no bucket called "Nowhere"', result['answer'])
         self.assertIn('(2 changes)', result['answer'])
+
+
+class ZuriVisibleResultTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.owner.first_name, self.owner.last_name = 'Greg', 'Stone'
+        self.owner.save()
+        self.board = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='November', slug='november')
+        self.bucket = PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='General')
+        self.task = Task.objects.create(workspace=self.workspace, title='Review', workstream_ref=self.board, workstream='November', bucket='General')
+
+    def domains(self):
+        return self.client.get(reverse('workspace-pulse', args=[self.workspace.id])).json()['domains']
+
+    def apply(self, action):
+        [proposal] = self.propose(action)['pending_actions']
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+
+    def test_the_confirm_card_names_who_gets_the_task(self):
+        [proposal] = self.propose({'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'assignee_ref': 'me', 'progress_percent': 20}})['pending_actions']
+        self.assertEqual(proposal['summary'], 'Update task "Review" (assignee: Greg Stone, progress: 20%)')
+
+    def test_a_change_already_made_is_not_proposed_again(self):
+        assign = {'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'assignee_ref': 'me'}}
+        self.apply(assign)
+        for action in (assign, {'kind': 'workstream.update', 'arguments': {'workstream_id': self.board.id, 'name': 'November'}}):
+            result = self.propose(action)
+            self.assertEqual(result['pending_actions'], [], action)
+            self.assertIn('already', result['action_error'])
+
+    def test_a_renamed_workstream_is_noticed_by_open_windows(self):
+        before = self.domains()
+        self.apply({'kind': 'workstream.update', 'arguments': {'workstream_id': self.board.id, 'name': 'December'}})
+        after = self.domains()
+        self.assertNotEqual(before['lookupValues'], after['lookupValues'])
+        self.assertNotEqual(before['tasks'], after['tasks'])
+        self.assertEqual(before['buckets'], after['buckets'])
+
+    def test_a_renamed_bucket_is_noticed_by_open_windows(self):
+        before = self.domains()
+        self.apply({'kind': 'bucket.update', 'arguments': {'bucket_id': self.bucket.id, 'name': 'Admin'}})
+        after = self.domains()
+        self.assertNotEqual(before['buckets'], after['buckets'])
+        self.assertNotEqual(before['tasks'], after['tasks'])
 

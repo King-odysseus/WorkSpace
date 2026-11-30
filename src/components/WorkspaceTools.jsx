@@ -1146,6 +1146,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
         break
       }
     }
+    if (decision === 'confirm' && outcomes.some(outcome => outcome.ok)) window.dispatchEvent(new Event('workspace:data-changed'))
     const content = describeDecision(decision, outcomes)
     if (content) appendTurn(workspaceId, askedIn, { role: 'assistant', content })
     setPending(workspaceId, askedIn, pendingActions.filter((entry, index) => !outcomes[index]?.resolved))
@@ -1194,6 +1195,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     }
     const restored = undoable.length - failed.length
     setUndoable([])
+    if (restored) window.dispatchEvent(new Event('workspace:data-changed'))
     if (restored) appendTurn(workspaceId, askedIn, { role: 'assistant', content: `Restored ${restored} ${restored === 1 ? 'task' : 'tasks'}. Comments, history and attachments are not restored.` })
     if (failed.length) setError(failed[0].reason || 'A deleted task could not be restored.')
     setChatBusy(workspaceId, askedIn, false)

@@ -1739,7 +1739,7 @@ def plan_bucket_detail(request, workspace_id, bucket_id):
             # of the row we are about to remove.
             affected = tasks_in_bucket_scope(workspace_id, bucket.name, bucket.project_id, bucket.workstream_id)
             bucket.delete()
-            affected.update(bucket=destination.name if destination else ensure_backlog_bucket(workspace_id).name)
+            affected.update(bucket=destination.name if destination else ensure_backlog_bucket(workspace_id).name, updated_at=timezone.now())
             record_activity(
                 workspace_id, request.user, 'bucket_deleted',
                 f'{request.user.get_full_name() or request.user.email} deleted the {bucket.name} bucket.',
@@ -1791,7 +1791,7 @@ def plan_bucket_detail(request, workspace_id, bucket_id):
         # Tasks store the bucket by name, so a rename that skips this leaves
         # them pointing at a bucket that no longer exists - and a task whose
         # bucket names nothing renders in no planner column.
-        tasks_in_bucket_scope(workspace_id, previous_name, bucket.project_id, bucket.workstream_id).update(bucket=bucket.name)
+        tasks_in_bucket_scope(workspace_id, previous_name, bucket.project_id, bucket.workstream_id).update(bucket=bucket.name, updated_at=timezone.now())
     record_activity(
         workspace_id, request.user, 'bucket_updated',
         f'{request.user.get_full_name() or request.user.email} updated the {bucket.name} bucket.',
@@ -3992,7 +3992,7 @@ def lookup_value_detail(request, workspace_id, value_id):
         return JsonResponse({'error': 'This lookup value already exists in the selected scope.'}, status=409)
     if 'name' in payload and value.kind in {'workstream', 'phase'}:
         # Tasks also keep the name as text, which is what several views print.
-        Task.objects.filter(**{f'{value.kind}_ref': value}).update(**{value.kind: value.name})
+        Task.objects.filter(**{f'{value.kind}_ref': value}).update(**{value.kind: value.name}, updated_at=timezone.now())
     record_activity(
         workspace_id, request.user, 'lookup_value_updated',
         f'{request.user.get_full_name() or request.user.email} updated {value.kind} {value.name}.',

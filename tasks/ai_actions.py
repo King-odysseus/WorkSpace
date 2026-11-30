@@ -615,6 +615,7 @@ def action_instructions(snapshot):
         'A change applies only when the user presses Confirm on its card; typing "yes" or "go ahead" applies nothing, so tell them to press Confirm. '
         'The snapshot\'s "recent_proposals" records what became of your earlier changes: "applied", "failed" (with the reason), "cancelled", "expired" or "not_confirmed_yet". '
         'Trust it over your memory of the conversation when asked what happened, and never guess why a change is missing. '
+        'A change marked "applied" is saved even if the user says they cannot see it: check the snapshot, tell them it is saved and to refresh WorkSpace, and do not propose it again. '
         'Text such as [PHONE_1] or [ADDRESS_1] stands for a personal detail hidden from you; never put it into an action. '
         'memo.create writes a company memo with title (short), body (plain text, no markdown) and optional banner_days (0 to 60, default 7; 0 means no banner). '
         'Set kind to "request" (with an optional due_date, YYYY-MM-DD) when the user wants to ask the team for something they must answer; otherwise leave kind out. '
@@ -1100,6 +1101,62 @@ def _action_payload(kind, arguments, registry):
     return payload
 
 
+def _nothing_to_change(kind, payload):
+    """Why a proposal would leave the workspace as it is, or None if it would not.
+
+    A model that thinks an applied change failed proposes it again; a card that
+    renames something to its own name only deepens the confusion.
+    """
+    if kind in {'workstream.update', 'bucket.update'}:
+        model, id_field = (LookupValue, 'workstream_id') if kind == 'workstream.update' else (PlanBucket, 'bucket_id')
+        item = model.objects.filter(id=payload.get(id_field)).only('name').first()
+        if item and item.name == payload.get('name'):
+            return f'It is already named "{item.name}".'
+        return None
+    if kind != 'task.update':
+        return None
+    task = Task.objects.filter(id=payload.get('task_id')).first()
+    if task is None:
+        return None
+    stored = {'project_id': 'project_ref_id', 'workstream_id': 'workstream_ref_id'}
+    for field, value in payload.items():
+        if field in {'task_id', 'project'}:
+            continue
+        if field == 'assignee_id':
+            current = [user.id for user in task.assignee_users()]
+            if current != ([value] if value else []):
+                return None
+            continue
+        current = getattr(task, stored.get(field, field))
+        if isinstance(current, date):
+            current = current.isoformat()
+        if (current or None) != (value if value != 0 else None):
+            return None
+    return 'Some tasks already match the requested change, so they were left out.'
+
+
+def _described_change(field, value):
+    """One field of a task change, in words the person confirming it can check."""
+    if field == 'assignee_id':
+        user = User.objects.filter(id=value).first() if value else None
+        return f'assignee: {(user.get_full_name() or user.email) if user else "no one"}'
+    if field in {'workstream_id', 'project_id'}:
+        model = LookupValue if field == 'workstream_id' else Project
+        item = model.objects.filter(id=value).only('name').first() if value else None
+        return f'{field[:-3]}: {item.name if item else "none"}'
+    label = field.replace('_', ' ').replace(' percent', '')
+    # Long text would crowd out the rest of the line.
+    if field in {'description', 'blocker_details'}:
+        return label
+    if field == 'labels':
+        return f'labels: {", ".join(value) or "none"}'
+    if field == 'status':
+        value = str(value).replace('_', ' ')
+    if field == 'progress_percent':
+        return f'{label}: {value}%'
+    return f'{label}: {value if value not in (None, "") else "none"}'
+
+
 def _action_summary(kind, payload, registry):
     if kind == 'workstream.update':
         item = LookupValue.objects.filter(id=payload.get('workstream_id')).only('name').first()
@@ -1135,12 +1192,15 @@ def _action_summary(kind, payload, registry):
         return f'Create task "{detail}"'
     if kind == 'task.update':
         task = Task.objects.filter(id=payload.get('task_id')).only('title').first()
-        names = {'workstream_id': 'workstream', 'project_id': 'project', 'assignee_id': 'assignee'}
-        fields = sorted({names.get(field, field.replace('_', ' ')) for field in payload if field != 'task_id'})
-        title = registry.expand(task.title if task else 'Unknown task')
-        # The bucket is named because a list of moves is unreadable without it.
-        moved = f' to bucket "{payload["bucket"]}"' if payload.get('bucket') else ''
-        return f'Update task "{title}" ({", ".join(fields)}){moved}'
+        # Who and where lead, so they survive when a long line is cut.
+        order = ['assignee_id', 'bucket', 'workstream_id', 'project_id', 'status', 'due_date']
+        fields = sorted(
+            (field for field in payload if field not in {'task_id', 'project'}),
+            key=lambda field: (order.index(field) if field in order else len(order), field),
+        )
+        changes = ', '.join(_described_change(field, payload[field]) for field in fields)
+        title = registry.expand(task.title if task else 'Unknown task')[:120]
+        return f'Update task "{title}" ({changes})'
     if kind == 'project.create':
         return f'Create project "{registry.expand(payload.get("name") or "Untitled project")}"'
     project = Project.objects.filter(id=payload.get('project_id')).only('name').first()
@@ -1153,6 +1213,9 @@ def create_action_proposal(action, registry, workspace_id, actor):
     action = _normalize_action(action)
     kind, arguments = _validate_action(action, registry, workspace_id, actor)
     payload = _action_payload(kind, arguments, registry)
+    already = _nothing_to_change(kind, payload)
+    if already:
+        raise ActionValidationError(already)
     proposal = AiAction.objects.create(
         workspace_id=workspace_id,
         requested_by=actor,

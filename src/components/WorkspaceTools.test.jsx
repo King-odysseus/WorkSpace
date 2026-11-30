@@ -892,3 +892,21 @@ it('shows how much space uploads use and sorts files by name or size', async () 
   fireEvent.change(screen.getByRole('combobox', { name: 'Sort files' }), { target: { value: 'name' } })
   expect(names()).toEqual(['alpha.docx', 'big.pdf', 'small.txt'])
 })
+
+it('asks the app to reload once a change is confirmed', async () => {
+  const changed = vi.fn()
+  window.addEventListener('workspace:data-changed', changed)
+  mockApi({
+    ...settingsOnly,
+    '/api/workspaces/4/ai/chat/': { answer: 'Ready.', pending_actions: [{ id: 7, kind: 'workstream.update', summary: 'Rename workstream "A" to "B"', status: 'pending' }] },
+    '/api/workspaces/4/ai/actions/7/': { action: { id: 7, kind: 'workstream.update', summary: 'Rename workstream "A" to "B"', status: 'executed' } },
+  })
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+  const input = await screen.findByLabelText('Message to Zuri')
+  fireEvent.change(input, { target: { value: 'Rename A to B' } })
+  fireEvent.submit(input.closest('form'))
+  fireEvent.click(await screen.findByRole('button', { name: /^Confirm$/ }))
+
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
+  window.removeEventListener('workspace:data-changed', changed)
+})

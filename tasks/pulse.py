@@ -14,7 +14,7 @@ of one query each.
 import hashlib
 
 from django.db import connection
-from django.db.models import Count, Max, Q
+from django.db.models import CharField, Count, Max, Q, Value
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 
@@ -245,7 +245,31 @@ def workspace_parts(workspace_id, user):
     """Every part, shared and per-viewer, in one dict."""
     parts = _workspace_parts(workspace_id, user)
     parts.update(_viewer_parts(workspace_id, user))
+    for label, content in _board_content(workspace_id).items():
+        parts[label] = f'{parts.get(label, "")}:{content}'
     return parts
+
+
+def _board_content(workspace_id):
+    """What a board or bucket looks like, folded into its part.
+
+    Neither row carries an edit stamp, so a rename, a reorder or an archive moved
+    nothing and open windows kept the old name until they were reloaded. There
+    are only a handful of rows, so their visible values are read outright, both
+    tables in one query.
+    """
+    columns = ('label', 'id', 'name', 'position', 'is_active')
+    tables = [
+        model.objects.filter(workspace_id=workspace_id)
+        .order_by()
+        .annotate(label=Value(label, output_field=CharField()))
+        .values_list(*columns)
+        for label, model in (('buckets', PlanBucket), ('lookup_values', LookupValue))
+    ]
+    rows = {'buckets': [], 'lookup_values': []}
+    for label, *values in tables[0].union(*tables[1:], all=True):
+        rows[label].append(repr(values))
+    return {label: _digest(sorted(values)) for label, values in rows.items()}
 
 
 def workspace_fingerprint(workspace_id, user, parts=None):

@@ -805,6 +805,13 @@ function App() {
       setWorkspaceReload((current) => current + 1);
     }
   }, [active]);
+  // Zuri changes tasks and boards from outside the views that show them, so a
+  // confirmed change asks for the workspace to be read again straight away.
+  useEffect(() => {
+    const reload = () => setWorkspaceReload((current) => current + 1);
+    window.addEventListener("workspace:data-changed", reload);
+    return () => window.removeEventListener("workspace:data-changed", reload);
+  }, []);
   const [reportRange, setReportRange] = useState("all");
   const [shiftLogUserId, setShiftLogUserId] = useState("");
   const [shiftLogPage, setShiftLogPage] = useState(1);
