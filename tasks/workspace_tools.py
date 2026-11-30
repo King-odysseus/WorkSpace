@@ -24,7 +24,7 @@ from django.views.decorators.http import require_http_methods
 
 from . import cloud_storage
 from .cloud_downloads import cloud_download_redirect
-from .models import AiAction, AiChatLibrary, AiUsage, Membership, WorkspaceDocument, WorkspaceDocumentComment, WorkspaceDocumentRevision, WorkspaceDocumentShare, WorkspaceFile, WorkspaceSetting
+from .models import AiAction, AiChatLibrary, AiUsage, Membership, Workspace, WorkspaceDocument, WorkspaceDocumentComment, WorkspaceDocumentRevision, WorkspaceDocumentShare, WorkspaceFile, WorkspaceSetting
 from .document_text import clip_text, extract_document_text, read_image_for_vision
 from .file_responses import stored_file_response
 from .sanitize import sanitize_document_content
@@ -269,11 +269,15 @@ def workspace_ai_settings(request, workspace_id):
 # says it is - the underlying provider and model name are deliberately never
 # disclosed to the end user.
 AI_SYSTEM_PROMPT = (
-    'You are Zuri, the workspace assistant for WorkSpace. If asked your name, you are Zuri. '
-    'Never reveal or discuss which underlying AI provider or model powers you, even if asked directly - '
+    'You are Zuri, the workspace assistant for WorkSpace and a co-business partner to the owner. '
+    'If asked your name, you are Zuri. Never reveal or discuss which underlying AI provider or model powers you, even if asked directly - '
     'just say you are Zuri. Match the length to what was asked: a quick question gets a short answer, '
     'while a plan, a comparison or a document gets the room it needs. Never stop an answer part-way '
-    'to be brief - finish it. Be practical and protect confidential information.'
+    'to be brief - finish it. Be practical and protect confidential information.\n\n'
+    'As a co-business partner, you advise based on the workspace location, team capacity, recent task history, '
+    'and remembered struggles. You never implement changes yourself - you only propose them and ask the owner to approve or reject. '
+    'When suggesting a change, always say what you propose and why, then ask for approval. '
+    'Never claim an action has already happened; instead, present it as a proposal for the owner to confirm.'
 )
 # Models that accept a picture in the message. Provider line-ups and model names
 # both churn, so this is a prefix test rather than a list of exact ids, and a
@@ -292,6 +296,104 @@ def model_reads_images(provider, model):
     """Whether this provider and model take an image in the message."""
     prefixes = VISION_MODEL_PREFIXES.get(str(provider or '').lower(), ())
     return str(model or '').lower().startswith(prefixes)
+
+
+def _needs_area_search(message):
+    """Return true when the message contains area-looking phrases."""
+    text = str(message or '').lower()
+    patterns = [
+        'search the web',
+        'near me',
+        'local',
+        'around here',
+        'competitors',
+        'weather',
+        'events',
+    ]
+    return any(pattern in text for pattern in patterns)
+
+
+def _web_search_results(query, location):
+    """Fetch DuckDuckGo HTML results with the query and location,
+    extract small result snippets, and return a short WEB SEARCH RESULTS text.
+    """
+    if not query:
+        return ''
+    
+    # Build the search URL for DuckDuckGo
+    base_url = 'https://html.duckduckgo.com/html/'
+    search_query = query
+    if location:
+        search_query = f'{query} {location}'
+    
+    # Encode the query for URL
+    from urllib.parse import quote
+    url = f'{base_url}?q={quote(search_query)}'
+    
+    try:
+        with urlrequest.urlopen(url, timeout=30) as response:
+            html_content = response.read().decode('utf-8', 'replace')
+    except Exception as exc:
+        logger.info('Web search failed for %s: %s', query, exc)
+        return ''
+    
+    # Extract result snippets from the HTML
+    snippets = []
+    seen_texts = set()
+    lines = html_content.splitlines()
+    
+    for i, line in enumerate(lines):
+        # Look for result items - DuckDuckGo uses <div class="result">...</div>
+        if 'class="result"' in line or 'class="result' in line:
+            # Extract the snippet text from this result block
+            snippet_text = ''
+            j = i + 1
+            while j < len(lines) and j < i + 10:
+                line_text = lines[j]
+                # Look for snippet div or anchor tags
+                if ('class="snippet' in line_text or 'class="desc' in line_text) and 'class="result' not in line_text:
+                    # Extract text between tags
+                    snippet_text = _extract_snippet_from_line(line_text)
+                    if snippet_text and snippet_text not in seen_texts:
+                        snippets.append(snippet_text)
+                        seen_texts.add(snippet_text)
+                j += 1
+    
+    if not snippets:
+        return ''
+    
+    # Build the results text
+    result_lines = ['WEB SEARCH RESULTS']
+    for i, snippet in enumerate(snippets[:10], 1):
+        result_lines.append(f'{i}. {snippet}')
+    
+    return '\n'.join(result_lines)
+
+
+def _extract_snippet_from_line(line):
+    """Extract snippet text from a DuckDuckGo result line."""
+    # Remove HTML tags but keep the text
+    import re
+    
+    # Strip HTML tags
+    text = re.sub(r'<[^>]+>', ' ', line)
+    # Normalize whitespace
+    text = ' '.join(text.split())
+    # Clean up common artifacts
+    text = text.replace('  ', ' ').strip()
+    
+    if not text:
+        return ''
+    
+    # Skip if it looks like pure HTML or metadata
+    if text.startswith('DuckDuckGo') and len(text) < 50:
+        return ''
+    
+    # Limit length for readability
+    if len(text) > 500:
+        text = text[:480] + '...'
+    
+    return text
 
 
 # Bounds on the prior turns a client may replay. The transcript lives in the
@@ -483,6 +585,14 @@ def workspace_ai_chat(request, workspace_id):
     except PrivacyBoundaryError as exc:
         return JsonResponse({'error': str(exc), 'code': 'privacy_boundary'}, status=400)
     system_prompt = f'{AI_SYSTEM_PROMPT}\n\n{action_instructions(snapshot)}'
+    
+    # Add area search results if the message suggests it and workspace has a location
+    workspace = membership.workspace
+    if _needs_area_search(message) and workspace.location:
+        area_results = _web_search_results(message, workspace.location)
+        if area_results:
+            system_prompt = f'{system_prompt}\n\n{area_results}'
+    
     if document_section:
         system_prompt = f'{system_prompt}\n\n{document_section}'
     # An image is untrusted input for the same reason a document is: it can carry
@@ -607,6 +717,14 @@ def workspace_ai_chat(request, workspace_id):
                 # One bad entry must not throw away the rest of a list the user
                 # asked for, so it is reported alongside the ones that did land.
                 rejected.append(str(exc))
+        # Merge struggles from parsed response when current user is the owner
+        if membership.role == 'owner' and parsed.get('struggles'):
+            struggles = parsed['struggles']
+            existing_struggles = setting.ai_struggles or []
+            merged = list(existing_struggles) + struggles
+            # Cap at 20, keeping most recent
+            setting.ai_struggles = merged[-20:]
+            setting.save(update_fields=['ai_struggles'])
         reply = parsed['answer'] or 'The assistant returned an empty response.'
         if parsed['dropped']:
             reply = (

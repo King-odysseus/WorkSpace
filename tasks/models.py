@@ -1512,6 +1512,7 @@ class WorkspaceSetting(models.Model):
     # Optional hybrid policy: weekdays (Monday=0) people are expected in the office.
     # Empty means no policy. It is also what an unset day is assumed to be.
     office_days = models.JSONField(default=list, blank=True)
+    ai_struggles = models.JSONField(default=list, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def as_dict(self):
@@ -1532,6 +1533,7 @@ class WorkspaceSetting(models.Model):
             'screen_sharing_policy': self.screen_sharing_policy,
             'screen_sharing_policy_version': self.screen_sharing_policy_version,
             'check_in_reminder_hour': self.check_in_reminder_hour,
+            'ai_struggles': self.ai_struggles or [],
             'updated_at': self.updated_at.isoformat(),
         }
 

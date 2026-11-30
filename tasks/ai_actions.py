@@ -8,7 +8,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 
 from .board_access import is_board_member, visible_buckets, visible_projects, visible_tasks, visible_workstreams
-from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, WorkspaceDocument
+from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceDocument
 from .memo_views import memo_list
 from .article_views import article_list
 from .views import task_detail, task_list, project_detail, project_list
@@ -193,6 +193,8 @@ class PrivacyRegistry:
                 'ref': placeholder,
                 'role': membership.role,
                 'is_current_user': user.id == actor.id,
+                'daily_capacity_minutes': membership.daily_capacity_minutes,
+                'weekly_capacity_minutes': membership.weekly_capacity_minutes,
             })
             values = {
                 user.get_full_name(),
@@ -315,6 +317,7 @@ def _snippet_around(text, words):
 
 def build_workspace_snapshot(workspace_id, actor, registry, query=''):
     """Build the small, non-identifying workspace view sent to the provider."""
+    workspace = Workspace.objects.filter(id=workspace_id).first()
 
     live_tasks = (
         _seen_tasks(workspace_id, actor)
@@ -435,6 +438,21 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
     # it could not see today's date, and any "what is overdue" or "push these to
     # next week" answer was guesswork against dates it had no anchor for.
     today = timezone.localdate()
+    actor_is_owner = Membership.objects.filter(workspace_id=workspace_id, user=actor, role='owner').exists()
+    workspace_location = workspace.location if actor_is_owner else None
+    recent_struggles = workspace.settings.ai_struggles if actor_is_owner and hasattr(workspace, 'settings') else []
+    team_capacity = (
+        [
+            {
+                'member_ref': member['ref'],
+                'daily_minutes': member.get('daily_capacity_minutes'),
+                'weekly_minutes': member.get('weekly_capacity_minutes'),
+            }
+            for member in registry.members
+        ]
+        if actor_is_owner
+        else None
+    )
     return {
         'actor_ref': registry.actor_ref,
         'today': today.isoformat(),
@@ -448,20 +466,11 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         'comments_matching_the_question': comment_rows,
         'documents_matching_the_question': document_rows,
         'buckets': bucket_rows,
-        'actor_is_owner': Membership.objects.filter(workspace_id=workspace_id, user=actor, role='owner').exists(),
-        # Named for what it is. Under the key "limits" the model read these as
-        # the workspace's capacity and refused work that would have fitted.
-        'read_window': {
-            'tasks_included': len(task_rows),
-            'tasks_matching_the_question': matched,
-            'tasks_limit': MAX_SNAPSHOT_TASKS,
-            'projects_limit': MAX_SNAPSHOT_PROJECTS,
-            'note': (
-                'How many rows this snapshot carries. It is a read window, not a '
-                'capacity: no workspace is limited to this many tasks or projects, '
-                'and nothing about a full window prevents creating more.'
-            ),
-        },
+        # Location and team capacity are owner-only fields.
+        'workspace_location': workspace_location,
+        'team_capacity': team_capacity,
+        'recent_struggles': recent_struggles,
+        'actor_is_owner': actor_is_owner,
     }
 
 
@@ -503,17 +512,14 @@ def action_instructions(snapshot):
         'The snapshot also carries "comments_matching_the_question" and "documents_matching_the_question": the comments and document excerpts whose text contains words from the question. '
         'Use them to answer what people wrote or decided, say which task or document each comes from, and say plainly when nothing in them answers it instead of guessing. '
         'To delete the tasks in a bucket, propose a task.delete for each task the snapshot shows in that bucket and workstream or project. '
-        'Never delete anything the user did not clearly ask to delete. '
-        'Never claim an action has happened: it only becomes a proposal that the user must confirm. '
-        'Never use external personal data. Real names never leave the workspace: people appear as placeholders such as [MEMBER_2], '
-        'listed in the snapshot "members" roster with their workspace role and whether they are the current user. '
-        'To assign work, set assignee_ref to a ref from that roster, or "me" for the current user, or "unassigned". '
-        'Never invent a ref that is not in the roster. '
-        'In "answer", always name things the way the user reads them: a task by its title, a project by its name, a person by their ref. '
-        'Never show a task or project id, code or number in "answer"; ids belong only inside action fields. '
-        'The action fields are: task.create uses title, description, status, priority, due_date, start_date, project_id, workstream_id, assignee_ref, bucket, labels, progress_percent; '
-        'task.update uses task_id plus any of those fields; project.create uses name, description, status, due_date, start_date, end_date; '
-        'project.update uses project_id plus any project field; article.create uses title and body. Do not propose comments, documents, invitations, budgets, expenses, or personal data. '
+        'Never delete anything the user did not clearly ask to delete.\n\n'
+        'As a co-business partner, you always propose changes and never implement them yourself. '
+        'Every suggested workspace change must use the existing pending action format shown above. '
+        'When advising, use the workspace location and team capacity together with recent task history and remembered struggles to suggest improvements. '
+        'Use recent_struggles from the workspace snapshot when advising, so past struggles shape later answers. '
+        'Always ask the owner to approve or reject each proposal, and never claim an action has already happened. '
+        'When the owner shares a recent struggle, put a short entry in a struggles array. '
+        'This is remembered automatically and not a pending action the owner must confirm. '
         f'Workspace snapshot: {json.dumps(snapshot, separators=(",", ":"))}'
     )
 
@@ -628,6 +634,7 @@ def parse_provider_response(content, registry):
         'answer': registry.expand(answer),
         'actions': candidates[:MAX_ACTION_BATCH],
         'dropped': max(0, len(candidates) - MAX_ACTION_BATCH),
+        'struggles': _normalize_struggles(parsed.get('struggles')),
     }
 
 
@@ -636,6 +643,27 @@ def _clean_string(value, registry, field, max_length):
     if len(text) > max_length:
         raise ActionValidationError(f'{field.replace("_", " ").title()} is too long.')
     return text
+
+
+def _normalize_struggles(value):
+    """Normalize struggles from provider JSON to a list of short strings, capped at 20."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        normalized = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                normalized.append(item.strip())
+            elif isinstance(item, dict):
+                text = str(item.get('text') or item.get('title') or '').strip()
+                if text:
+                    normalized.append(text)
+        return normalized[:20]
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            return [text[:200]]
+    return []
 
 
 def _normalize_action(action):
