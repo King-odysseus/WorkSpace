@@ -7,11 +7,12 @@ from unittest import mock
 from urllib.error import HTTPError
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
+from .ai_stream import partial_answer, visible_reply
 from .models import AiAction, AiUsage, CalendarEvent, FollowUp, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceNotification
 from .workspace_tools import _setting
 
@@ -666,4 +667,119 @@ class ZuriAdditionActionTests(_ZuriCase):
         self.assertEqual(result['pending_actions'], [])
         for expected in ('End time', 'Task was not found', 'needs a note', 'between 1 and 10 people'):
             self.assertIn(expected, result['action_error'])
+
+
+class PartialAnswerTests(SimpleTestCase):
+    def test_the_answer_is_read_out_of_an_unfinished_reply(self):
+        for raw, expected in (
+            ('', ''),
+            ('{"ans', ''),
+            ('{"answer": "Hel', 'Hel'),
+            ('{"answer": "A line\\', 'A line'),
+            ('{"answer": "A line\\nTwo \\u00', 'A line\nTwo '),
+            ('{"answer": "Say \\"hi\\"", "actions": [', 'Say "hi"'),
+            ('```json\n{"answer": "Fenced', 'Fenced'),
+            ('``', ''),
+            ('Plain words', 'Plain words'),
+            ('{"answer": "Face \\ud83d', 'Face '),
+        ):
+            self.assertEqual(partial_answer(raw), expected, raw)
+
+    def test_a_half_delivered_placeholder_is_not_shown(self):
+        names = {'[MEMBER_1]': 'Greg Stone'}
+        self.assertEqual(visible_reply('{"answer": "Ask [MEMB', names), 'Ask ')
+        self.assertEqual(visible_reply('{"answer": "Ask [MEMBER_1] now', names), 'Ask Greg Stone now')
+
+
+class ZuriStreamingTests(_ZuriCase):
+    def stream(self, provider, *responses):
+        setting = _setting(self.workspace.id)
+        setting.ai_default_provider = provider
+        setting.ai_enabled_providers = [provider]
+        setting.save()
+        sent = []
+        queue = list(responses)
+
+        class _Response(io.BytesIO):
+            pass
+
+        def fake_urlopen(request, timeout=None):
+            sent.append(json.loads(request.data.decode()))
+            item = queue.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return _Response(item)
+
+        keys = {'DEEPSEEK_API_KEY': 'sk-test', 'ANTHROPIC_API_KEY': 'sk-test', 'OPENAI_API_KEY': 'sk-test'}
+        with mock.patch('tasks.workspace_tools.urlrequest.urlopen', fake_urlopen), mock.patch.dict('os.environ', keys):
+            response = self.client.post(
+                reverse('workspace-ai-chat', args=[self.workspace.id]),
+                data=json.dumps({'message': 'Add a task.', 'stream': True}), content_type='application/json',
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response['Content-Type'], 'application/x-ndjson')
+            events = [json.loads(line) for line in b''.join(response.streaming_content).splitlines()]
+        return events, sent
+
+    def sse(self, *events):
+        return ''.join(f'data: {json.dumps(event)}\n\n' for event in events).encode() + b'data: [DONE]\n\n'
+
+    def deltas(self, *pieces):
+        return [{'choices': [{'delta': {'content': piece}}]} for piece in pieces]
+
+    def test_the_text_arrives_in_pieces_and_the_changes_at_the_end(self):
+        self.owner.first_name, self.owner.last_name = 'Greg', 'Stone'
+        self.owner.save()
+        ref = PrivacyRegistry(self.workspace.id, self.owner).actor_ref
+        reply = json.dumps({'answer': f'Ready for {ref}.', 'actions': [{'kind': 'task.create', 'arguments': {'title': 'Review'}}]})
+        cut = reply.index(ref) + 4
+        pieces = (reply[:14], reply[14:cut], reply[cut:])
+        usage = {'choices': [], 'usage': {'prompt_tokens': 40, 'completion_tokens': 9}}
+        events, sent = self.stream('deepseek', self.sse(*self.deltas(*pieces), usage))
+        self.assertTrue(sent[0]['stream'])
+        self.assertEqual(''.join(event['text'] for event in events if event['type'] == 'delta'), 'Ready for Greg Stone.')
+        self.assertNotIn('MEMB', json.dumps(events))
+        done = events[-1]
+        self.assertEqual(done['type'], 'done')
+        self.assertEqual([item['summary'] for item in done['pending_actions']], ['Create task "Review"'])
+        self.assertEqual(AiUsage.objects.get(user=self.owner).prompt_tokens, 40)
+
+    def test_a_claude_tool_reply_streams_too(self):
+        reply = json.dumps({'answer': 'Hello there.', 'actions': None})
+        body = self.sse(
+            {'type': 'message_start', 'message': {'usage': {'input_tokens': 12}}},
+            {'type': 'content_block_delta', 'delta': {'type': 'input_json_delta', 'partial_json': reply[:20]}},
+            {'type': 'content_block_delta', 'delta': {'type': 'input_json_delta', 'partial_json': reply[20:]}},
+            {'type': 'message_delta', 'delta': {'stop_reason': 'tool_use'}, 'usage': {'output_tokens': 4}},
+        )
+        events, _ = self.stream('claude', body)
+        self.assertEqual(events[-1]['answer'], 'Hello there.')
+        self.assertEqual(AiUsage.objects.get(user=self.owner).completion_tokens, 4)
+
+    def test_a_provider_that_answers_in_one_piece_is_still_read(self):
+        whole = json.dumps({'choices': [{'message': {'content': '{"answer": "All at once", "actions": null}'}}]}).encode()
+        events, _ = self.stream('openai', whole)
+        self.assertEqual([event['type'] for event in events], ['done'])
+        self.assertEqual(events[0]['answer'], 'All at once')
+
+    def test_a_model_that_cannot_stream_is_asked_without_it(self):
+        refused = HTTPError('u', 400, 'Bad', {}, io.BytesIO(b'{"error": "stream is not supported"}'))
+        whole = json.dumps({'choices': [{'message': {'content': 'Fine.'}}]}).encode()
+        events, sent = self.stream('openai', refused, whole)
+        self.assertEqual(events[-1]['answer'], 'Fine.')
+        self.assertNotIn('stream', sent[1])
+
+    def test_a_provider_failure_is_reported_in_the_stream(self):
+        failed = HTTPError('u', 401, 'No', {}, io.BytesIO(b''))
+        events, _ = self.stream('deepseek', failed)
+        self.assertEqual(events[-1]['type'], 'error')
+        self.assertEqual(events[-1]['code'], 'ai_provider_unauthorized')
+
+    def test_a_refusal_before_the_provider_is_an_ordinary_error(self):
+        response = self.client.post(
+            reverse('workspace-ai-chat', args=[self.workspace.id]),
+            data=json.dumps({'message': 'Mail a@acme.co.uk', 'stream': True}), content_type='application/json',
+        )
+        self.assertIn(response.status_code, (400, 503))
+        self.assertFalse(response.streaming)
 

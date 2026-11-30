@@ -15,7 +15,8 @@ import Avatar from './Avatar.jsx'
 import FilePreview from './FilePreview.jsx'
 import { ConfirmDialog, WorkspaceViewHeading } from './workspace-ui.jsx'
 import { renderAssistantMarkdown } from '../lib/assistant-markdown.js'
-import { AI_CHANGED_EVENT, AI_CONTEXT_TURNS, AI_FOLDER_LIMIT, AI_FOLDER_NAME_LIMIT, addFolder, appendTurn, deleteChat as deleteStoredChat, fileOpenChat, loadChats, moveChat as moveStoredChat, openChat as openStoredChat, readAssistantState, readPending, removeFolder, saveChats, setChatBusy, setPending, setUndoable, startNewChat } from '../lib/assistant-history.js'
+import { isReplyStream, readReplyStream } from '../lib/assistant-stream.js'
+import { AI_STREAM_EVENT, readArriving, setArriving, AI_CHANGED_EVENT, AI_CONTEXT_TURNS, AI_FOLDER_LIMIT, AI_FOLDER_NAME_LIMIT, addFolder, appendTurn, deleteChat as deleteStoredChat, fileOpenChat, loadChats, moveChat as moveStoredChat, openChat as openStoredChat, readAssistantState, readPending, removeFolder, saveChats, setChatBusy, setPending, setUndoable, startNewChat } from '../lib/assistant-history.js'
 import { formatDate, formatDateTime, readJsonResponse } from '../lib/workspace-format.js'
 import { FORMULA_ERRORS, columnLabel, evaluateSheet } from '../lib/spreadsheet-formulas.js'
 // The sanitizer moved to its own module so it can be run in a real browser;
@@ -994,6 +995,14 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   const { chatId, turns, pending: pendingActions, archive, folders, folder: currentFolder, busy, unsaved, undoable } = saved
   const [clearConfirm, setClearConfirm] = useState(null)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [streaming, setStreaming] = useState('')
+  useEffect(() => {
+    const show = () => setStreaming(readArriving(chatId))
+    const arrived = event => { if (event.detail === workspaceId) show() }
+    window.addEventListener(AI_STREAM_EVENT, arrived)
+    show()
+    return () => window.removeEventListener(AI_STREAM_EVENT, arrived)
+  }, [workspaceId, chatId])
   useEffect(() => {
     const refresh = () => setSaved(readAssistantState(workspaceId))
     const changed = event => { if (event.detail === workspaceId) refresh() }
@@ -1015,7 +1024,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     const transcript = transcriptRef.current
     if (!transcript) return
     transcript.scrollTop = transcript.scrollHeight
-  }, [turns, busy, pendingActions, documentNote, error])
+  }, [turns, busy, streaming, pendingActions, documentNote, error])
   useEffect(() => { fetch(`/api/workspaces/${workspaceId}/ai/settings/`, { credentials: 'include', headers: headers(workspaceId) }).then(r => r.json()).then(result => { if (result.settings) setProvider(result.settings.ai_default_provider || 'openai'); else setError(result.error || 'Zuri is unavailable.') }).catch(() => setError('Zuri is unavailable.')) }, [workspaceId])
   const attachFile = event => {
     const chosen = event.target.files?.[0]
@@ -1076,10 +1085,12 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     setDocumentNote('')
     try {
       // So "tomorrow at ten" means ten where the reader is.
-      const payload = { message: asked, provider, history, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      const payload = { message: asked, provider, history, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, stream: true }
       if (attachment) payload.file_id = attachment.id
       const response = await fetch(`/api/workspaces/${workspaceId}/ai/chat/`, { method: 'POST', credentials: 'include', headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }), body: JSON.stringify(payload) })
-      const result = await response.json()
+      const result = response.ok && isReplyStream(response)
+        ? await readReplyStream(response, text => setArriving(workspaceId, askedIn, text))
+        : await response.json()
       if (!response.ok) throw new Error(result.error || 'Zuri is unavailable.')
       // Held until the turn succeeds, so a failed request can simply be retried.
       // It is also held when the batch cap left proposals out: the file is what the
@@ -1101,6 +1112,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
       // The question stays in the transcript: retyping it to retry would be worse.
       setError(requestError.message)
     } finally {
+      setArriving(workspaceId, askedIn, '')
       setChatBusy(workspaceId, askedIn, false)
     }
   }
@@ -1253,7 +1265,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   }
   const deleteFolder = name => removeFolder(workspaceId, name)
   return {
-    turns, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote,
+    turns, streaming, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote,
     attachFile, pasteFile, ask, resolvePendingActions, clearConversation, clearConfirm, setClearConfirm,
     canClear: !busy && (turns.length > 0 || pendingActions.length > 0),
     archive, folders, currentFolder, chatId, unsaved, historyOpen, setHistoryOpen, undoable, undoChanges, dismissUndo,
@@ -1431,7 +1443,7 @@ function AssistantHistory({ conversation }) {
 // page. Only the dock has a heading of its own - the page wears the standard
 // page header - so it arrives as a slot.
 function AssistantChatBody({ conversation, transcriptRef, heading }) {
-  const { turns, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoChanges, dismissUndo } = conversation
+  const { turns, streaming, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoChanges, dismissUndo } = conversation
   // The box grows with the message, then scrolls; clearing it after a send shrinks it back.
   const composerRef = useRef(null)
   useLayoutEffect(() => { fitTextarea(composerRef.current) }, [message, historyOpen])
@@ -1474,7 +1486,13 @@ function AssistantChatBody({ conversation, transcriptRef, heading }) {
       ))}
       {pendingActions.length > 0 && <PendingActionsCard actions={pendingActions} busy={busy} onDecide={resolvePendingActions} />}
       {undoable.length > 0 && !pendingActions.length && <UndoCard entries={undoable} busy={busy} onUndo={undoChanges} onDismiss={dismissUndo} />}
-      {busy && <div className="ai-chat-row is-assistant"><span className="ai-chat-avatar" aria-hidden="true"><Sparkles size={13} /></span><div className="ai-chat-turn"><span className="ai-chat-sender">Zuri</span><div className="ai-chat-bubble is-thinking" role="status">Thinking...</div></div></div>}
+      {/* The growing reply is hidden from screen readers, which would otherwise
+          reread it with every word; they hear the finished one as it is filed. */}
+      {busy && streaming && <>
+        <div className="ai-chat-row is-assistant" aria-hidden="true"><span className="ai-chat-avatar"><Sparkles size={13} /></span><div className="ai-chat-turn"><span className="ai-chat-sender">Zuri</span><div className="ai-chat-bubble is-rich is-arriving" dangerouslySetInnerHTML={{ __html: cleanHtml(renderAssistantMarkdown(streaming)) }} /></div></div>
+        <span className="sr-only" role="status">Zuri is replying</span>
+      </>}
+      {busy && !streaming && <div className="ai-chat-row is-assistant"><span className="ai-chat-avatar" aria-hidden="true"><Sparkles size={13} /></span><div className="ai-chat-turn"><span className="ai-chat-sender">Zuri</span><div className="ai-chat-bubble is-thinking" role="status">Thinking...</div></div></div>}
       {documentNote && <div className="ai-chat-doc-note" role="status">{documentNote}</div>}
       {unsaved && <div className="ai-chat-doc-note" aria-live="polite">{AI_UNSAVED_NOTE}</div>}
       {error && <div role="alert" className="ai-chat-error">{error}</div>}

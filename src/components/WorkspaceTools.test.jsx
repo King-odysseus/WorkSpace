@@ -983,3 +983,60 @@ it('offers to undo confirmed edits, and still does after the window is reopened'
   expect(fetchMock.mock.calls.some(([, init = {}]) => String(init.body || '').includes('"decision":"undo"'))).toBe(true)
   expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
 })
+
+// Answers the chat request with a stream the test writes to, line by line.
+function streamingZuri() {
+  const routes = mockApi(settingsOnly)
+  const encoder = new TextEncoder()
+  let controller
+  const body = new ReadableStream({ start: opened => { controller = opened } })
+  vi.stubGlobal('fetch', vi.fn((url, init) => (String(url).includes('/ai/chat/')
+    ? Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/x-ndjson' }, body })
+    : routes(url, init))))
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+  return {
+    send: async event => { await act(async () => { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) }) },
+    end: async () => { await act(async () => { controller.close() }) },
+    ask: async () => {
+      const input = await screen.findByLabelText('Message to Zuri')
+      fireEvent.change(input, { target: { value: 'Plan it' } })
+      await act(async () => { fireEvent.submit(input.closest('form')) })
+    },
+  }
+}
+
+it('shows the reply as it is written, then files the finished one', async () => {
+  const zuri = streamingZuri()
+  await zuri.ask()
+  await zuri.send({ type: 'delta', text: 'Here is **the' })
+  await zuri.send({ type: 'delta', text: ' plan**' })
+
+  expect(await screen.findByText('the plan')).toBeInTheDocument()
+  expect(screen.getByText('Zuri is replying')).toBeInTheDocument()
+  expect(screen.queryByText('Thinking...')).not.toBeInTheDocument()
+
+  await zuri.send({ type: 'done', answer: 'Here is **the plan** in full.', pending_actions: [{ id: 5, kind: 'task.create', summary: 'Create task "A"', status: 'pending' }] })
+
+  expect(await screen.findByText(/in full/)).toBeInTheDocument()
+  expect(screen.queryByText('Zuri is replying')).not.toBeInTheDocument()
+  expect(screen.getByText('Create task "A"')).toBeInTheDocument()
+  expect(window.localStorage.getItem('workspace-ai-chat:4')).toContain('in full')
+})
+
+it('says so when the stream stops before Zuri has finished', async () => {
+  const zuri = streamingZuri()
+  await zuri.ask()
+  await zuri.send({ type: 'delta', text: 'Half of an ans' })
+  await zuri.end()
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('The connection dropped before Zuri finished.')
+  expect(screen.queryByText('Half of an ans')).not.toBeInTheDocument()
+})
+
+it('shows an error that arrives in the stream', async () => {
+  const zuri = streamingZuri()
+  await zuri.ask()
+  await zuri.send({ type: 'error', error: 'AI service unavailable.' })
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('AI service unavailable.')
+})

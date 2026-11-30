@@ -19,7 +19,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.db.models import F
 from django.http import JsonResponse
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 from openpyxl import Workbook, load_workbook
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
@@ -31,6 +31,7 @@ from .document_text import clip_text, extract_document_text, read_image_for_visi
 from .file_responses import stored_file_response
 from .sanitize import sanitize_document_content
 from .views import one_notification_per_person, parse_int, require_workspace_member
+from .ai_stream import read_provider_stream, visible_reply
 from .ai_actions import (
     CREATES_A_PLACE,
     MAX_ACTION_BATCH,
@@ -605,6 +606,43 @@ def _user_turn(message, provider, image=None):
     ]}
 
 
+STREAM_CONTENT_TYPE = 'application/x-ndjson'
+
+
+def _finish(conversation):
+    """Run a conversation to its end, ignoring the text yielded on the way."""
+    while True:
+        try:
+            next(conversation)
+        except StopIteration as stop:
+            return stop.value
+
+
+def _reply_events(conversation, names):
+    """A conversation as one JSON event to a line: the text as it grows, then the result."""
+
+    def line(event):
+        return (json.dumps(event) + '\n').encode()
+
+    shown = ''
+    try:
+        while True:
+            try:
+                raw = next(conversation)
+            except StopIteration as stop:
+                body, status = stop.value
+                yield line({**body, 'type': 'done' if status < 400 else 'error'})
+                return
+            text = visible_reply(raw, names)
+            if len(text) > len(shown) and text.startswith(shown):
+                yield line({'type': 'delta', 'text': text[len(shown):]})
+                shown = text
+    except Exception:
+        # The status has already been sent, so a failure has to be said in the stream.
+        logger.exception('Zuri could not finish a streamed reply.')
+        yield line({'type': 'error', 'error': 'Zuri could not finish that reply. Send the message again.'})
+
+
 @require_http_methods(['POST'])
 def workspace_ai_chat(request, workspace_id):
     membership, error = require_workspace_member(request, workspace_id)
@@ -695,8 +733,13 @@ def workspace_ai_chat(request, workspace_id):
     # it off for the rest of the request rather than losing the turn.
     thinking_supported = {'deepseek': True}
     structured_supported = {provider: True}
+    # A reader who asked for it sees the reply as it is written.
+    wants_stream = payload.get('stream') is True
+    stream_supported = {provider: True}
 
-    def send(turn, with_cap=True, timeout=45, follow_up=(), structured=True):
+    # A generator, as are its callers: it yields the reply's text while a
+    # streamed one arrives, and returns the finished response either way.
+    def send(turn, with_cap=True, timeout=45, follow_up=(), structured=True, live=False):
         turns = history + [turn, *follow_up]
         structured = structured and structured_supported[provider]
         if provider == 'claude':
@@ -706,6 +749,8 @@ def workspace_ai_chat(request, workspace_id):
             if structured:
                 payload_body['tools'] = [CLAUDE_REPLY_TOOL]
                 payload_body['tool_choice'] = {'type': 'tool', 'name': CLAUDE_REPLY_TOOL['name']}
+            if live and stream_supported[provider]:
+                payload_body['stream'] = True
             body = json.dumps(payload_body).encode()
             req = urlrequest.Request(endpoint, data=body, headers={'x-api-key': api_key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}, method='POST')
         else:
@@ -716,22 +761,33 @@ def workspace_ai_chat(request, workspace_id):
                 payload_body['thinking'] = {'type': 'disabled'}
             if structured:
                 payload_body['response_format'] = {'type': 'json_object'}
+            if live and stream_supported[provider]:
+                payload_body['stream'] = True
+                # Ask for the token counts, which a stream otherwise leaves out.
+                if provider in {'openai', 'deepseek'}:
+                    payload_body['stream_options'] = {'include_usage': True}
             body = json.dumps(payload_body).encode()
             req = urlrequest.Request(endpoint, data=body, headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}, method='POST')
         try:
             with urlrequest.urlopen(req, timeout=timeout) as response:
+                if payload_body.get('stream'):
+                    return (yield from read_provider_stream(provider, response))
                 return json.loads(response.read().decode())
         except HTTPError as exc:
             if exc.code == 400 and thinking_supported.get(provider) and 'thinking' in _error_body(exc).lower():
                 logger.info('Provider %s does not accept the thinking switch; retrying without it.', provider)
                 thinking_supported[provider] = False
-                return send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up, structured=structured)
+                return (yield from send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up, structured=structured, live=live))
             if exc.code == 400 and structured:
                 complaint = _error_body(exc).lower()
                 if any(marker in complaint for marker in STRUCTURED_REFUSAL_MARKERS):
                     logger.info('Provider %s does not accept a structured reply; retrying without it.', provider)
                     structured_supported[provider] = False
-                    return send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up)
+                    return (yield from send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up, live=live))
+            if exc.code == 400 and payload_body.get('stream') and 'stream' in _error_body(exc).lower():
+                logger.info('Provider %s does not accept streaming; retrying without it.', provider)
+                stream_supported[provider] = False
+                return (yield from send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up, structured=structured))
             raise
 
     def send_or_drop_cap(turn):
@@ -749,7 +805,7 @@ def workspace_ai_chat(request, workspace_id):
         user was never told their image had not been read.
         """
         try:
-            return send(turn)
+            return (yield from send(turn, live=wants_stream))
         except HTTPError as exc:
             if provider == 'claude' or not (400 <= exc.code < 500):
                 raise
@@ -760,121 +816,132 @@ def workspace_ai_chat(request, workspace_id):
                 provider,
                 exc.code,
             )
-            return send(turn, with_cap=False)
+            return (yield from send(turn, with_cap=False, live=wants_stream))
 
-    try:
+    def converse():
+        nonlocal document_meta
         try:
-            result = send_or_drop_cap(_user_turn(message, provider, document_image))
-        except HTTPError as exc:
-            # The model list is a guess about providers that move. When a model
-            # will not take the picture, ask again without it and say so, rather
-            # than losing the turn to an attachment the user can simply describe.
-            if not document_image or not (400 <= exc.code < 500):
-                raise
-            logger.info('Provider %s rejected an image (%s); retrying without it.', provider, exc.code)
-            document_meta = {
-                **(document_meta or {}),
-                'ok': False,
-                'image': False,
-                'reason': 'That model could not read the image, so Zuri answered without it.',
-            }
-            result = send_or_drop_cap(_user_turn(message, provider))
-        answer = _read_reply(provider, result)
-        if not answer:
-            # A model can return a successful call with no text - a reasoning model
-            # that spends its whole token allowance thinking, or a refusal that
-            # carries no body. Say why in the log, then ask once more without the
-            # cap before telling the user it came back empty.
-            choice = (result.get('choices') or [{}])[0] if provider != 'claude' else {}
-            logger.warning(
-                'Provider %s returned no text (finish_reason=%s, stop_reason=%s, usage=%s); retrying once.',
-                provider, choice.get('finish_reason'), result.get('stop_reason'), result.get('usage'),
-            )
             try:
-                # Some models answer a structured request with nothing at all,
-                # so the second try asks in the prompt alone.
-                result = send(_user_turn(message, provider, document_image), with_cap=False, timeout=90, structured=False)
-                answer = _read_reply(provider, result)
-            except (HTTPError, URLError, TimeoutError):
-                # The first call worked, so a failed second try is reported as the
-                # empty reply it is, not as the service being down.
-                answer = ''
-        parsed = parse_provider_response(answer, privacy)
-        retried = None
-        if not parsed['actions'] and promises_confirmation(parsed['answer']):
-            logger.warning('Provider %s pointed at Confirm without attaching actions; asking once more.', provider)
-            follow_up = ({'role': 'assistant', 'content': answer}, {'role': 'user', 'content': MISSING_ACTIONS_NUDGE})
-            try:
-                retried = send(_user_turn(message, provider, document_image), follow_up=follow_up)
-                second = parse_provider_response(_read_reply(provider, retried), privacy)
-            except (HTTPError, URLError, TimeoutError, ValueError):
-                logger.warning('The second request for actions failed.', exc_info=True)
-                second = None
-            if second and second['actions']:
-                parsed = second
-            else:
-                parsed['answer'] = f"{parsed['answer']}\n\n{MISSING_ACTIONS_NOTE}"
-        pending_actions = []
-        rejected = []
-        planned_buckets = []
-        # New boards and buckets go first: a batch confirms in this order, and
-        # the tasks that move into them are checked against what is planned.
-        candidates = sorted(parsed['actions'], key=lambda item: str(item.get('kind')) not in CREATES_A_PLACE)
-        for candidate in candidates:
-            try:
-                proposal = create_action_proposal(
-                    candidate, privacy, workspace_id, request.user, planned_buckets=planned_buckets, zone=zone,
+                result = yield from send_or_drop_cap(_user_turn(message, provider, document_image))
+            except HTTPError as exc:
+                # The model list is a guess about providers that move. When a model
+                # will not take the picture, ask again without it and say so, rather
+                # than losing the turn to an attachment the user can simply describe.
+                if not document_image or not (400 <= exc.code < 500):
+                    raise
+                logger.info('Provider %s rejected an image (%s); retrying without it.', provider, exc.code)
+                document_meta = {
+                    **(document_meta or {}),
+                    'ok': False,
+                    'image': False,
+                    'reason': 'That model could not read the image, so Zuri answered without it.',
+                }
+                result = yield from send_or_drop_cap(_user_turn(message, provider))
+            answer = _read_reply(provider, result)
+            if not answer:
+                # A model can return a successful call with no text - a reasoning model
+                # that spends its whole token allowance thinking, or a refusal that
+                # carries no body. Say why in the log, then ask once more without the
+                # cap before telling the user it came back empty.
+                choice = (result.get('choices') or [{}])[0] if provider != 'claude' else {}
+                logger.warning(
+                    'Provider %s returned no text (finish_reason=%s, stop_reason=%s, usage=%s); retrying once.',
+                    provider, choice.get('finish_reason'), result.get('stop_reason'), result.get('usage'),
                 )
-                pending_actions.append(proposal)
-                if proposal.kind == 'bucket.create':
-                    planned_buckets.append(proposal.payload)
-            except (ActionValidationError, PrivacyBoundaryError) as exc:
-                # One bad entry must not throw away the rest of a list the user
-                # asked for, so it is reported alongside the ones that did land.
-                rejected.append(str(exc))
-        # Merge struggles from parsed response when current user is the owner
-        if membership.role == 'owner' and parsed.get('struggles'):
-            struggles = parsed['struggles']
-            existing_struggles = setting.ai_struggles or []
-            merged = list(existing_struggles) + struggles
-            # Cap at 20, keeping most recent
-            setting.ai_struggles = merged[-20:]
-            setting.save(update_fields=['ai_struggles'])
-        reply = parsed['answer'] or 'The assistant returned an empty response.'
-        if parsed['dropped']:
-            reply = (
-                f"{reply}\n\nOnly the first {MAX_ACTION_BATCH} changes were prepared; "
-                f"{parsed['dropped']} more were left out. Confirm these, then reply \"continue\" for the next batch."
-            )
-        if rejected:
-            # Written into the reply as well as the error banner: the banner is
-            # gone on the next visit, and a missing button needs explaining.
-            reasons = '\n'.join(
-                f'- {reason}' + (f' ({count} changes)' if count > 1 else '')
-                for reason, count in Counter(rejected).items()
-            )
-            reply = f'{reply}\n\nNot prepared, so not on the Confirm card:\n{reasons}'
-        _record_usage(workspace_id, request.user, result, retried)
-        payload = {
-            'answer': reply,
-            'pending_actions': [{**proposal.as_dict(), 'group': action_group(proposal)} for proposal in pending_actions],
-            'document': document_meta,
-            # How many proposals the batch cap left out, so the composer can keep
-            # the attached file for the "continue" that fetches the next batch.
-            'dropped': parsed['dropped'],
-        }
-        if rejected:
-            payload['action_error'] = ' '.join(rejected)
-        return JsonResponse(payload)
-    except HTTPError as exc:
-        if exc.code == 401:
-            return JsonResponse({
-                'error': 'Zuri\'s saved API key was rejected. Ask a workspace administrator to replace it in Settings > Zuri.',
-                'code': 'ai_provider_unauthorized',
-            }, status=502)
-        return JsonResponse({'error': f'AI service unavailable: {exc}'}, status=502)
-    except (URLError, TimeoutError, ValueError) as exc:
-        return JsonResponse({'error': f'AI service unavailable: {exc}'}, status=502)
+                try:
+                    # Some models answer a structured request with nothing at all,
+                    # so the second try asks in the prompt alone.
+                    result = yield from send(_user_turn(message, provider, document_image), with_cap=False, timeout=90, structured=False)
+                    answer = _read_reply(provider, result)
+                except (HTTPError, URLError, TimeoutError):
+                    # The first call worked, so a failed second try is reported as the
+                    # empty reply it is, not as the service being down.
+                    answer = ''
+            parsed = parse_provider_response(answer, privacy)
+            retried = None
+            if not parsed['actions'] and promises_confirmation(parsed['answer']):
+                logger.warning('Provider %s pointed at Confirm without attaching actions; asking once more.', provider)
+                follow_up = ({'role': 'assistant', 'content': answer}, {'role': 'user', 'content': MISSING_ACTIONS_NUDGE})
+                try:
+                    retried = yield from send(_user_turn(message, provider, document_image), follow_up=follow_up)
+                    second = parse_provider_response(_read_reply(provider, retried), privacy)
+                except (HTTPError, URLError, TimeoutError, ValueError):
+                    logger.warning('The second request for actions failed.', exc_info=True)
+                    second = None
+                if second and second['actions']:
+                    parsed = second
+                else:
+                    parsed['answer'] = f"{parsed['answer']}\n\n{MISSING_ACTIONS_NOTE}"
+            pending_actions = []
+            rejected = []
+            planned_buckets = []
+            # New boards and buckets go first: a batch confirms in this order, and
+            # the tasks that move into them are checked against what is planned.
+            candidates = sorted(parsed['actions'], key=lambda item: str(item.get('kind')) not in CREATES_A_PLACE)
+            for candidate in candidates:
+                try:
+                    proposal = create_action_proposal(
+                        candidate, privacy, workspace_id, request.user, planned_buckets=planned_buckets, zone=zone,
+                    )
+                    pending_actions.append(proposal)
+                    if proposal.kind == 'bucket.create':
+                        planned_buckets.append(proposal.payload)
+                except (ActionValidationError, PrivacyBoundaryError) as exc:
+                    # One bad entry must not throw away the rest of a list the user
+                    # asked for, so it is reported alongside the ones that did land.
+                    rejected.append(str(exc))
+            # Merge struggles from parsed response when current user is the owner
+            if membership.role == 'owner' and parsed.get('struggles'):
+                struggles = parsed['struggles']
+                existing_struggles = setting.ai_struggles or []
+                merged = list(existing_struggles) + struggles
+                # Cap at 20, keeping most recent
+                setting.ai_struggles = merged[-20:]
+                setting.save(update_fields=['ai_struggles'])
+            reply = parsed['answer'] or 'The assistant returned an empty response.'
+            if parsed['dropped']:
+                reply = (
+                    f"{reply}\n\nOnly the first {MAX_ACTION_BATCH} changes were prepared; "
+                    f"{parsed['dropped']} more were left out. Confirm these, then reply \"continue\" for the next batch."
+                )
+            if rejected:
+                # Written into the reply as well as the error banner: the banner is
+                # gone on the next visit, and a missing button needs explaining.
+                reasons = '\n'.join(
+                    f'- {reason}' + (f' ({count} changes)' if count > 1 else '')
+                    for reason, count in Counter(rejected).items()
+                )
+                reply = f'{reply}\n\nNot prepared, so not on the Confirm card:\n{reasons}'
+            _record_usage(workspace_id, request.user, result, retried)
+            body = {
+                'answer': reply,
+                'pending_actions': [{**proposal.as_dict(), 'group': action_group(proposal)} for proposal in pending_actions],
+                'document': document_meta,
+                # How many proposals the batch cap left out, so the composer can keep
+                # the attached file for the "continue" that fetches the next batch.
+                'dropped': parsed['dropped'],
+            }
+            if rejected:
+                body['action_error'] = ' '.join(rejected)
+            return body, 200
+        except HTTPError as exc:
+            if exc.code == 401:
+                return {
+                    'error': 'Zuri\'s saved API key was rejected. Ask a workspace administrator to replace it in Settings > Zuri.',
+                    'code': 'ai_provider_unauthorized',
+                }, 502
+            return {'error': f'AI service unavailable: {exc}'}, 502
+        except (URLError, TimeoutError, ValueError) as exc:
+            return {'error': f'AI service unavailable: {exc}'}, 502
+
+    if wants_stream:
+        response = StreamingHttpResponse(_reply_events(converse(), privacy.names()), content_type=STREAM_CONTENT_TYPE)
+        # Proxies that gather a response before passing it on would undo this.
+        response['Cache-Control'] = 'no-cache'
+        response['X-Accel-Buffering'] = 'no'
+        return response
+    body, status = _finish(converse())
+    return JsonResponse(body, status=status)
 
 
 # Enough for a full proposal batch and any left on the card from before it.

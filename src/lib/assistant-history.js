@@ -15,6 +15,7 @@ export const AI_STORED_TURNS = 200
 export const AI_FOLDER_LIMIT = 20
 export const AI_FOLDER_NAME_LIMIT = 40
 export const AI_CHANGED_EVENT = 'workspace:ai-chats-changed'
+export const AI_STREAM_EVENT = 'workspace:ai-reply-arriving'
 // How long the server will still put a change back.
 const AI_UNDO_WINDOW_MS = 24 * 60 * 60 * 1000
 
@@ -42,6 +43,9 @@ const keyFor = workspaceId => ({
 // conversation still works for this session.
 const memory = new Map()
 const busyChats = new Set()
+// Replies part-way through arriving. Their own event, because they change many
+// times a second and need none of the stored chats read again.
+const arriving = new Map()
 const saveFailed = new Set()
 const saving = new Map()
 const saveAgain = new Set()
@@ -195,6 +199,14 @@ export function setChatBusy(workspaceId, chatId, busy) {
   if (busy) busyChats.add(chatId)
   else busyChats.delete(chatId)
   emit(workspaceId)
+}
+
+export const readArriving = chatId => arriving.get(chatId) || ''
+
+export function setArriving(workspaceId, chatId, text) {
+  if (text) arriving.set(chatId, text)
+  else arriving.delete(chatId)
+  window.dispatchEvent(new window.CustomEvent(AI_STREAM_EVENT, { detail: workspaceId }))
 }
 
 // Files a chat's turns in the list, newest first, and queues it to be saved.

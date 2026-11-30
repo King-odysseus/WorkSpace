@@ -354,6 +354,14 @@ class PrivacyRegistry:
             return self.placeholder_to_user_id[ref]
         raise ActionValidationError('Choose a workspace member by name, "me", or "unassigned".')
 
+    def names(self):
+        """Every placeholder with the name it stands for."""
+        users = User.objects.in_bulk(self.placeholder_to_user_id.values())
+        return {
+            placeholder: users[user_id].get_full_name() or users[user_id].email
+            for placeholder, user_id in self.placeholder_to_user_id.items() if user_id in users
+        }
+
     def expand(self, value):
         text = str(value or '')
         for placeholder, user_id in self.placeholder_to_user_id.items():
