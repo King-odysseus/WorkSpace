@@ -6829,6 +6829,17 @@ html[data-theme='dark'] .personal-planner-item-actions > button:hover {
 .ai-chat-bubble.is-rich a { color: var(--pencil-navy); text-decoration: underline; text-underline-offset: 2px; }
 .ai-chat-bubble.is-rich a:hover { color: var(--pencil-navy-focus); }
 .ai-chat-bubble.is-rich hr { margin: 10px 0; border: 0; border-top: 1px solid var(--pencil-border); }
+.ai-chat-bubble.is-rich li > :is(ul, ol) { margin: 3px 0 0; }
+.ai-chat-bubble.is-rich blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--pencil-border); color: var(--pencil-text-secondary); }
+.ai-chat-bubble.is-rich blockquote > :last-child { margin-bottom: 0; }
+/* A wide table scrolls inside its bubble; squeezing it would break words apart
+   letter by letter, which is what the bubble's own wrapping rule does. */
+.ai-chat-bubble.is-rich .ai-table-scroll { max-width: 100%; margin: 0 0 8px; overflow-x: auto; border: 1px solid var(--pencil-border); border-radius: 8px; }
+.ai-chat-bubble.is-rich table { width: 100%; border-collapse: collapse; overflow-wrap: normal; font-size: 12px; line-height: 17px; }
+.ai-chat-bubble.is-rich :is(th, td) { min-width: 88px; padding: 7px 10px; border-bottom: 1px solid var(--pencil-border); text-align: left; vertical-align: top; }
+.ai-chat-bubble.is-rich :is(th, td) + :is(th, td) { border-left: 1px solid var(--pencil-border); }
+.ai-chat-bubble.is-rich thead th { background: var(--pencil-surface-muted); font-weight: 700; }
+.ai-chat-bubble.is-rich tbody tr:last-child td { border-bottom: 0; }
 
 html[data-theme='dark'] .ai-chat-bubble.is-rich a { color: var(--pencil-bronze-muted); }
 html[data-theme='dark'] .ai-chat-bubble.is-rich a:hover { color: var(--pencil-bronze-soft); }

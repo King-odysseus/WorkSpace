@@ -62,3 +62,44 @@ it('returns nothing for empty input', () => {
   expect(renderAssistantMarkdown('   \n  ')).toBe('')
   expect(renderAssistantMarkdown(undefined)).toBe('')
 })
+
+it('draws a table rather than showing its pipes', () => {
+  expect(renderAssistantMarkdown('| Task | Owner |\n|---|---:|\n| **Review** | Greg |'))
+    .toBe('<div class="ai-table-scroll"><table><thead><tr><th>Task</th><th style="text-align:right">Owner</th></tr></thead><tbody><tr><td><strong>Review</strong></td><td style="text-align:right">Greg</td></tr></tbody></table></div>')
+})
+
+it('reads a table written without outer pipes, between sentences', () => {
+  const html = renderAssistantMarkdown('Here:\nBucket | Tasks\n--- | ---\nGeneral | 22\n\nDone.')
+  expect(html).toContain('<p>Here:</p><div class="ai-table-scroll">')
+  expect(html).toContain('<td>General</td><td>22</td>')
+  expect(html).toContain('</table></div><p>Done.</p>')
+})
+
+it('keeps every row as wide as the header and honours a line break in a cell', () => {
+  const html = renderAssistantMarkdown('| A | B |\n|---|---|\n| one |\n| x<br>y | b \\| c | d |')
+  expect(html).toContain('<tr><td>one</td><td></td></tr>')
+  expect(html).toContain('<tr><td>x<br>y</td><td>b | c | d</td></tr>')
+})
+
+it('cannot be used to introduce markup through a table cell', () => {
+  expect(renderAssistantMarkdown('| A |\n|---|\n| <img src=x> |')).toContain('<td>&lt;img src=x&gt;</td>')
+})
+
+it('leaves a sentence with a pipe in it as a sentence', () => {
+  expect(renderAssistantMarkdown('either | or')).toBe('<p>either | or</p>')
+})
+
+it('nests an indented list under the item above it', () => {
+  expect(renderAssistantMarkdown('- Greg\n  - Review\n  - Test\n- Dana'))
+    .toBe('<ul><li>Greg<ul><li>Review</li><li>Test</li></ul></li><li>Dana</li></ul>')
+})
+
+it('keeps numbering across a blank line and keeps indented detail with its item', () => {
+  expect(renderAssistantMarkdown('1. first\n   more\n\n2. second'))
+    .toBe('<ol><li>first<br>more</li></ol><ol start="2"><li>second</li></ol>')
+})
+
+it('sets a quotation apart', () => {
+  expect(renderAssistantMarkdown('> quoted\n> still quoted\n\nafter'))
+    .toBe('<blockquote><p>quoted<br>still quoted</p></blockquote><p>after</p>')
+})
