@@ -8,6 +8,10 @@ from datetime import datetime, time, timedelta
 from django.utils import timezone
 
 from .models import CalendarEvent, FollowUp, PersonalTask, PlannerDayNote
+from .team_day_views import FALLBACK_MINUTES
+
+# This week and the three after it.
+WORKLOAD_WEEKS = 4
 
 # How much of the prompt the task list may take, in characters of JSON. About
 # four characters make a token, so the usual allowance is some 60,000 tokens.
@@ -37,6 +41,11 @@ def task_detail_fields(task, registry):
         fields['blocker'] = registry.mask(task.blocker_details.strip())[:DETAIL_CHARS]
     if task.recurrence and task.recurrence != 'none':
         fields['repeats'] = task.recurrence
+    if task.estimate_minutes:
+        fields['estimate_minutes'] = task.estimate_minutes
+    assisting = [registry.user_id_to_placeholder.get(user.id) for user in task.supporters.all()]
+    if assisting:
+        fields['supporter_refs'] = [ref for ref in assisting if ref]
     everyone = [registry.user_id_to_placeholder.get(user.id) for user in task.assignee_users()]
     if len(everyone) > 1:
         fields['assignee_refs'] = [ref for ref in everyone if ref]
@@ -52,6 +61,46 @@ def task_detail_fields(task, registry):
             for item in subtasks
         ]
     return fields
+
+
+def member_workloads(tasks, today, memberships):
+    """Hours due per person for this week and the next three, against their capacity.
+
+    ``tasks`` are the open tasks the reader can see, with assignees and
+    supporters prefetched. A task counts for everyone on it, assisting included,
+    at its estimate or the same three hours the app assumes without one.
+    """
+    monday = today - timedelta(days=today.weekday())
+    loads = {}
+    for membership in memberships:
+        capacity = round(membership.weekly_capacity_minutes / 60, 1)
+        loads[membership.user_id] = {
+            'weeks': [
+                {'week_of': (monday + timedelta(weeks=index)).isoformat(), 'due_hours': 0, 'tasks': 0, 'capacity_hours': capacity}
+                for index in range(WORKLOAD_WEEKS)
+            ],
+            'overdue_hours': 0,
+            'undated_tasks': 0,
+        }
+    for task in tasks:
+        hours = (task.estimate_minutes or FALLBACK_MINUTES) / 60
+        people = {user.id for user in task.assignee_users()} | {user.id for user in task.supporters.all()}
+        for user_id in people:
+            load = loads.get(user_id)
+            if load is None:
+                continue
+            if task.due_date is None:
+                load['undated_tasks'] += 1
+                continue
+            if task.due_date < today:
+                load['overdue_hours'] = round(load['overdue_hours'] + hours, 2)
+            # Overdue work still has to be done, so it weighs on this week.
+            index = max(0, (task.due_date - monday).days // 7)
+            if index < WORKLOAD_WEEKS:
+                week = load['weeks'][index]
+                week['due_hours'] = round(week['due_hours'] + hours, 2)
+                week['tasks'] += 1
+    return loads
 
 
 def calendar_rows(workspace_id, registry, today, zone):

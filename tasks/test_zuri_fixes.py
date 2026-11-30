@@ -993,3 +993,109 @@ class ZuriWiderEditTests(ZuriSeesEverythingTests):
         theirs = self.planner_item(self.member, 'Private')
         self.assertIn('not on your planner', self.refused({'kind': 'planner.update', 'arguments': {'item_id': theirs.id, 'done': True}}))
 
+
+class ZuriSchedulingTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.member = User.objects.create_user(username='plan-member@example.com', email='plan-member@example.com', password='secure-pass-123', first_name='Dana', last_name='Cole')
+        Membership.objects.create(workspace=self.workspace, user=self.member, role='member')
+        self.board = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='December', slug='december')
+        self.general = PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='General', position=0)
+        self.publicity = PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='Publicity', position=1)
+        self.today = timezone.localdate()
+        self.monday = self.today - timedelta(days=self.today.weekday())
+
+    def task(self, title, **extra):
+        extra.setdefault('bucket', 'General')
+        return Task.objects.create(workspace=self.workspace, title=title, workstream_ref=self.board, assignee=self.owner, **extra)
+
+    def ref(self, user):
+        return PrivacyRegistry(self.workspace.id, self.owner).user_id_to_placeholder[user.id]
+
+    def decide(self, action_id, decision='confirm'):
+        return self.client.post(reverse('workspace-ai-action', args=[self.workspace.id, action_id]), data=json.dumps({'decision': decision}), content_type='application/json')
+
+    def batch(self, ids):
+        return self.client.post(reverse('workspace-ai-action-batch', args=[self.workspace.id]), data=json.dumps({'decision': 'confirm', 'ids': ids}), content_type='application/json').json()['results']
+
+    def test_the_weekly_summary_counts_only_this_weeks_work(self):
+        self.task('Overdue', due_date=self.today - timedelta(days=9), estimate_minutes=60)
+        self.task('Sunday', due_date=self.monday + timedelta(days=6))
+        self.task('Under way', due_date=self.monday + timedelta(days=40), status='in_progress', estimate_minutes=30)
+        self.task('Next month', due_date=self.monday + timedelta(days=30))
+        self.task('Someday')
+        response = self.client.get(f'/api/workspaces/{self.workspace.id}/tasks/?summary=true')
+        [row] = [item for item in response.json()['summary']['by_owner'] if item['assignee_id'] == self.owner.id]
+        self.assertEqual((row['open'], row['week_open'], row['week_estimated_open'], row['week_estimated_minutes'], row['unscheduled']), (5, 3, 2, 90, 1))
+
+    def test_zuri_sees_each_persons_load_by_week(self):
+        task = self.task('Prepare', due_date=self.monday + timedelta(days=8), estimate_minutes=120)
+        task.supporters.add(self.member, through_defaults={'added_by': self.owner})
+        self.task('Someday')
+        _, body = self.chat({'message': 'Plan the fortnight.'})
+        snapshot = self.snapshot(body)
+        loads = {member['ref']: member['workload'] for member in snapshot['members']}
+        mine = loads[self.ref(self.owner)]
+        self.assertEqual((mine['weeks'][1]['due_hours'], mine['weeks'][1]['tasks'], mine['undated_tasks']), (2.0, 1, 1))
+        self.assertEqual(loads[self.ref(self.member)]['weeks'][1]['due_hours'], 2.0)
+        row = next(item for item in snapshot['tasks'] if item['id'] == task.id)
+        self.assertEqual((row['estimate_minutes'], row['supporter_refs']), (120, [self.ref(self.member)]))
+
+    def test_time_and_assistants_go_in_their_fields_and_can_be_undone(self):
+        task = self.task('Confirm the date - 1 hr - Dana assisting')
+        [proposal] = self.propose({'kind': 'task.update', 'arguments': {
+            'task_id': task.id, 'title': 'Confirm the date', 'estimate_minutes': 90, 'supporter_refs': [self.ref(self.member)],
+        }})['pending_actions']
+        self.assertIn('assistants: Dana Cole', proposal['summary'])
+        self.assertIn('estimate: 1h 30m', proposal['summary'])
+        self.assertEqual(self.decide(proposal['id']).status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual((task.estimate_minutes, list(task.supporters.values_list('id', flat=True))), (90, [self.member.id]))
+        self.assertEqual(self.decide(proposal['id'], 'undo').status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual((task.estimate_minutes, list(task.supporters.all())), (None, []))
+
+    def test_someone_with_no_capacity_cannot_be_made_an_assistant(self):
+        Membership.objects.filter(user=self.member).update(no_capacity=True)
+        task = self.task('Help')
+        result = self.propose({'kind': 'task.update', 'arguments': {'task_id': task.id, 'supporter_refs': [self.ref(self.member)]}})
+        self.assertIn('no capacity', result['action_error'])
+
+    def test_buckets_are_reordered_and_put_back(self):
+        [proposal] = self.propose({'kind': 'bucket.reorder', 'arguments': {'bucket_ids': [self.publicity.id]}})['pending_actions']
+        self.assertEqual(self.decide(proposal['id']).status_code, 200)
+        order = lambda: list(PlanBucket.objects.filter(workstream=self.board).order_by('position').values_list('name', flat=True))
+        self.assertEqual(order(), ['Publicity', 'General'])
+        self.assertEqual(self.decide(proposal['id'], 'undo').status_code, 200)
+        self.assertEqual(order(), ['General', 'Publicity'])
+
+    def test_a_bucket_is_deleted_and_its_tasks_move(self):
+        task = self.task('Post', bucket='Publicity')
+        refused = self.propose({'kind': 'bucket.delete', 'arguments': {'bucket_id': self.publicity.id}})
+        self.assertIn('holds 1 task', refused['action_error'])
+        [proposal] = self.propose({'kind': 'bucket.delete', 'arguments': {'bucket_id': self.publicity.id, 'move_to_bucket_id': self.general.id}})['pending_actions']
+        self.assertIn('cannot be undone', proposal['summary'])
+        self.assertEqual(proposal['group'], 'Deletions')
+        self.assertEqual(self.decide(proposal['id']).status_code, 200)
+        self.assertFalse(PlanBucket.objects.filter(id=self.publicity.id).exists())
+        task.refresh_from_db()
+        self.assertEqual(task.bucket, 'General')
+
+    def test_only_the_owner_may_delete_a_bucket(self):
+        manager = User.objects.create_user(username='plan-manager@example.com', email='plan-manager@example.com', password='secure-pass-123')
+        Membership.objects.create(workspace=self.workspace, user=manager, role='manager')
+        self.client.force_login(manager)
+        result = self.propose({'kind': 'bucket.delete', 'arguments': {'bucket_id': self.publicity.id}})
+        self.assertIn('owner', result['action_error'])
+
+    def test_moving_the_tasks_first_lets_a_bucket_be_archived_in_one_batch(self):
+        task = self.task('Post', bucket='Publicity')
+        result = self.propose(
+            {'kind': 'bucket.archive', 'arguments': {'bucket_id': self.publicity.id}},
+            {'kind': 'task.update', 'arguments': {'task_id': task.id, 'bucket': 'General'}},
+        )
+        proposals = result['pending_actions']
+        self.assertEqual([item['kind'] for item in proposals], ['task.update', 'bucket.archive'], result.get('action_error'))
+        self.assertEqual([item['ok'] for item in self.batch([item['id'] for item in proposals])], [True, True])
+        self.assertFalse(PlanBucket.objects.get(id=self.publicity.id).is_active)
+

@@ -39,6 +39,7 @@ from .ai_actions import (
     MAX_ACTION_BATCH,
     MISSING_ACTIONS_NOTE,
     MISSING_ACTIONS_NUDGE,
+    REMOVES_A_PLACE,
     ActionExecutionError,
     ActionValidationError,
     PrivacyBoundaryError,
@@ -51,6 +52,7 @@ from .ai_actions import (
     local_zone,
     parse_provider_response,
     promises_confirmation,
+    task_leaving_its_place,
     refused_over_answer_length,
     undo_action,
 )
@@ -806,15 +808,20 @@ def workspace_ai_chat(request, workspace_id):
             pending_actions = []
             rejected = []
             planned_buckets = []
-            # New boards and buckets go first: a batch confirms in this order, and
-            # the tasks that move into them are checked against what is planned.
-            candidates = sorted(parsed['actions'], key=lambda item: str(item.get('kind')) not in CREATES_A_PLACE)
+            # A batch confirms in this order: new boards and buckets first, removals
+            # last, each checked against what is planned before it.
+            leaving = []
+            candidates = sorted(parsed['actions'], key=lambda item: (
+                0 if str(item.get('kind')) in CREATES_A_PLACE else 2 if str(item.get('kind')) in REMOVES_A_PLACE else 1
+            ))
             for candidate in candidates:
                 try:
                     proposal = create_action_proposal(
-                        candidate, privacy, workspace_id, request.user, planned_buckets=planned_buckets, zone=zone,
+                        candidate, privacy, workspace_id, request.user, planned_buckets=planned_buckets, zone=zone, leaving=leaving,
                     )
                     pending_actions.append(proposal)
+                    if task_leaving_its_place(proposal):
+                        leaving.append(task_leaving_its_place(proposal))
                     if proposal.kind == 'bucket.create':
                         planned_buckets.append(proposal.payload)
                 except (ActionValidationError, PrivacyBoundaryError) as exc:
