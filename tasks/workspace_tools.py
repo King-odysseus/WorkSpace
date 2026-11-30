@@ -575,7 +575,7 @@ def workspace_ai_chat(request, workspace_id):
         privacy = PrivacyRegistry(workspace_id, request.user)
         message = privacy.protect(message)
         history = [
-            {**turn, 'content': privacy.protect(turn['content'])}
+            {**turn, 'content': privacy.mask(turn['content'])}
             for turn in history
         ]
         snapshot = build_workspace_snapshot(workspace_id, request.user, privacy, query=message)
@@ -1220,11 +1220,11 @@ def workspace_file_detail(request, workspace_id, file_id):
 
 # Saved Zuri chats. Bounded on every axis because the body is whatever a client
 # sends: how many chats and folders, how long each turn, and the whole payload.
-AI_LIBRARY_MAX_CHATS = 40
+AI_LIBRARY_MAX_CHATS = 100
 AI_LIBRARY_MAX_FOLDERS = 20
-AI_LIBRARY_MAX_TURNS = 20
+AI_LIBRARY_MAX_TURNS = 200
 AI_LIBRARY_MAX_TURN_CHARS = 20000
-AI_LIBRARY_MAX_BYTES = 1_500_000
+AI_LIBRARY_MAX_BYTES = 5_000_000
 
 
 def _clean_library(payload):
@@ -1266,21 +1266,48 @@ def _clean_library(payload):
             'updatedAt': str(chat.get('updatedAt') or '')[:40],
             'turns': turns,
         })
-    if len(json.dumps(chats)) > AI_LIBRARY_MAX_BYTES:
-        raise ValueError('Saved chats are too large. Delete some and try again.')
     return chats, folders
 
 
-@require_http_methods(['GET', 'PUT'])
+def _merge_library(stored, incoming, removed, folders):
+    """The saved chats after one browser's changes are applied to them.
+
+    Chats are merged one at a time. Replacing the whole list let a browser
+    holding an old copy erase everything saved since it last looked. An older
+    copy of a chat never overwrites a newer one. When the result is over the
+    limits the oldest chats go, so the newest one is always kept.
+    """
+    merged = {chat['id']: chat for chat in stored if chat.get('id') not in removed}
+    for chat in incoming:
+        current = merged.get(chat['id'])
+        if current is None or chat['updatedAt'] >= current.get('updatedAt', ''):
+            merged[chat['id']] = chat
+    known = {name.lower() for name in folders}
+    ordered = sorted(merged.values(), key=lambda chat: chat.get('updatedAt', ''), reverse=True)
+    kept = []
+    size = 0
+    for chat in ordered[:AI_LIBRARY_MAX_CHATS]:
+        size += len(json.dumps(chat))
+        if kept and size > AI_LIBRARY_MAX_BYTES:
+            break
+        folder = chat.get('folder', '')
+        kept.append({**chat, 'folder': folder if folder.lower() in known else ''})
+    return kept
+
+
+@require_http_methods(['GET', 'PUT', 'PATCH'])
 def workspace_ai_library(request, workspace_id):
     membership, error = require_workspace_member(request, workspace_id)
     if error:
         return error
     if not membership.has_permission('use_ai'):
         return JsonResponse({'error': 'You do not have permission to use Zuri.'}, status=403)
-    library = AiChatLibrary.objects.filter(workspace_id=workspace_id, user=request.user).first()
     if request.method == 'GET':
+        library = AiChatLibrary.objects.filter(workspace_id=workspace_id, user=request.user).first()
         return JsonResponse({
+            # Whose chats these are, so a shared browser does not show one
+            # person another's copy.
+            'owner': request.user.id,
             'chats': library.chats if library else [],
             'folders': library.folders if library else [],
             'updated_at': library.updated_at.isoformat() if library else None,
@@ -1291,14 +1318,29 @@ def workspace_ai_library(request, workspace_id):
         return JsonResponse({'error': 'Request body must be valid JSON.'}, status=400)
     if not isinstance(payload, dict):
         return JsonResponse({'error': 'Request body must be a JSON object.'}, status=400)
-    try:
-        chats, folders = _clean_library(payload)
-    except ValueError as exc:
-        return JsonResponse({'error': str(exc)}, status=400)
-    library, _ = AiChatLibrary.objects.update_or_create(
-        workspace_id=workspace_id, user=request.user, defaults={'chats': chats, 'folders': folders},
-    )
-    return JsonResponse({'chats': library.chats, 'folders': library.folders, 'updated_at': library.updated_at.isoformat()})
+    removed = payload.get('remove', []) if request.method == 'PATCH' else []
+    if not isinstance(removed, list):
+        return JsonResponse({'error': 'Removed chats must be a list.'}, status=400)
+    AiChatLibrary.objects.get_or_create(workspace_id=workspace_id, user=request.user)
+    with transaction.atomic():
+        library = AiChatLibrary.objects.select_for_update().get(workspace_id=workspace_id, user=request.user)
+        # PUT is what a browser still running the previous version sends. It
+        # merges like PATCH and removes nothing, so it cannot erase newer chats.
+        chats_key = 'upsert' if request.method == 'PATCH' else 'chats'
+        try:
+            incoming, folders = _clean_library({
+                'chats': payload.get(chats_key, []),
+                'folders': payload.get('folders', library.folders),
+            })
+        except ValueError as exc:
+            return JsonResponse({'error': str(exc)}, status=400)
+        library.chats = _merge_library(library.chats, incoming, {str(item) for item in removed}, folders)
+        library.folders = folders
+        library.save(update_fields=['chats', 'folders', 'updated_at'])
+    return JsonResponse({
+        'owner': request.user.id, 'chats': library.chats, 'folders': library.folders,
+        'updated_at': library.updated_at.isoformat(),
+    })
 
 
 def _record_usage(workspace_id, user, result):

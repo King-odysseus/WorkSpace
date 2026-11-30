@@ -4345,14 +4345,20 @@ class WorkspaceAiSettingsApiTests(TestCase):
 
     def test_a_saved_chat_library_is_cleaned_and_bounded(self):
         self.client.force_login(self.owner)
-        chats = [{'id': f'c{index}', 'title': 'T' * 500, 'folder': 'Nope', 'turns': [{'role': 'user', 'content': 'x' * 30000}] * 20} for index in range(60)]
+        chats = [{'id': f'c{index}', 'title': 'T' * 500, 'folder': 'Nope', 'turns': [{'role': 'user', 'content': 'x' * 30000}] * 20} for index in range(40)]
         chats.append({'id': 'empty', 'turns': []})
         saved = self._library('put', {'chats': chats, 'folders': ['A', 'a', ' ', 'B']})
-        self.assertEqual(saved.status_code, 400)  # 40 chats of twenty 20,000-character turns is over the size cap
+        self.assertEqual(saved.status_code, 200)
+        from .models import AiChatLibrary
+
+        kept = saved.json()['chats']
+        self.assertTrue(0 < len(kept) < 40)  # over the size cap, so the oldest go rather than the save failing
+        self.assertLessEqual(len(json.dumps(kept)), 5_000_000)
+        AiChatLibrary.objects.all().delete()
 
         small = [{'id': f'c{index}', 'title': 'T' * 500, 'folder': 'Nope', 'turns': [{'role': 'user', 'content': 'x' * 100}, {'role': 'system', 'content': 'bad'}]} for index in range(60)]
         saved = self._library('put', {'chats': small, 'folders': ['A', 'a', ' ', 'B']}).json()
-        self.assertEqual(len(saved['chats']), 40)
+        self.assertEqual(len(saved['chats']), 60)
         self.assertEqual(saved['folders'], ['A', 'B'])
         self.assertEqual(len(saved['chats'][0]['title']), 120)
         self.assertEqual(saved['chats'][0]['folder'], '')
@@ -4685,7 +4691,7 @@ class WorkspaceAiSettingsApiTests(TestCase):
         }))
         snapshot = json.loads(captured['body']['messages'][0]['content'].split('Workspace snapshot: ', 1)[1])
         self.assertEqual({item['name'] for item in snapshot['workstreams']}, {'Daily operations', 'Support'})
-        self.assertIn({'name': 'Not done', 'project_id': None, 'workstream_id': daily.id}, snapshot['buckets'])
+        self.assertIn(('Not done', None, daily.id), {(item['name'], item['project_id'], item['workstream_id']) for item in snapshot['buckets']})
         self.assertTrue(snapshot['actor_is_owner'])
 
         confirmed = self._confirm(response.json()['pending_actions'][0]['id'])

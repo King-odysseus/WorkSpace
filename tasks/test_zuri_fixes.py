@@ -1,0 +1,255 @@
+"""Zuri's privacy filter, saved chats, renames and feedback on earlier proposals."""
+
+import json
+from datetime import timedelta
+from unittest import mock
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
+from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, Workspace
+from .workspace_tools import _setting
+
+
+class _ZuriCase(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username='fix-owner@example.com', email='fix-owner@example.com', password='secure-pass-123')
+        self.workspace = Workspace.objects.create(name='Fix Workspace', slug='fix-workspace')
+        Membership.objects.create(workspace=self.workspace, user=self.owner, role='owner')
+        setting = _setting(self.workspace.id)
+        setting.ai_enabled = True
+        setting.ai_default_provider = 'openai'
+        setting.ai_enabled_providers = ['openai']
+        setting.save()
+        self.client.force_login(self.owner)
+
+    def chat(self, payload, answer='ok'):
+        captured = {}
+
+        class _Response:
+            def read(self):
+                return json.dumps({'choices': [{'message': {'content': answer}}]}).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(request, timeout=None):
+            captured['body'] = json.loads(request.data.decode())
+            return _Response()
+
+        with mock.patch('tasks.workspace_tools.urlrequest.urlopen', fake_urlopen):
+            with mock.patch.dict('os.environ', {'OPENAI_API_KEY': 'sk-test-key'}):
+                response = self.client.post(
+                    reverse('workspace-ai-chat', args=[self.workspace.id]),
+                    data=json.dumps(payload), content_type='application/json',
+                )
+        return response, captured.get('body')
+
+    def propose(self, *actions):
+        response, _ = self.chat({'message': 'Please do it.'}, answer=json.dumps({'answer': 'Prepared.', 'actions': list(actions)}))
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def confirm(self, action_id):
+        return self.client.post(
+            reverse('workspace-ai-action', args=[self.workspace.id, action_id]),
+            data=json.dumps({'decision': 'confirm'}), content_type='application/json',
+        )
+
+    def snapshot(self, body):
+        return json.loads(body['messages'][0]['content'].split('Workspace snapshot: ', 1)[1])
+
+
+class ZuriPrivacyFilterTests(_ZuriCase):
+    def registry(self):
+        return PrivacyRegistry(self.workspace.id, self.owner)
+
+    def test_ordinary_sentences_with_numbers_are_not_addresses_or_cards(self):
+        for sentence in (
+            'Re-proposing the same 55 blind would likely fail the same way.',
+            'I can send 50 now and the rest the same way.',
+            'Review 3 proposals on the road to launch.',
+            'Draft 2 posts about road safety.',
+            'Move them from 2026-11-30 2026-12-01 to next week.',
+            'We have 6 weeks to drive sign-ups.',
+        ):
+            self.assertEqual(self.registry().protect(sentence), sentence)
+
+    def test_real_addresses_and_cards_are_still_blocked(self):
+        for detail in (
+            '12 Baker Street', '12 baker street', '221B Baker St', '1600 Pennsylvania Avenue',
+            '10 Downing Street, London', '45 Martin Luther King Boulevard', '4 Elm Drive',
+            '4111 1111 1111 1111', '4111111111111111', '3782 822463 10005',
+        ):
+            with self.assertRaises(PrivacyBoundaryError, msg=detail):
+                self.registry().protect(f'Send it to {detail} today.')
+
+    def test_the_refusal_names_what_it_matched(self):
+        with self.assertRaisesMessage(PrivacyBoundaryError, '"12 Baker Street" looks like a street address'):
+            self.registry().protect('Deliver to 12 Baker Street.')
+
+    def test_an_earlier_turn_with_personal_data_is_masked_instead_of_blocking(self):
+        response, body = self.chat({
+            'message': 'try again',
+            'history': [
+                {'role': 'user', 'content': 'Call them on 0712345678 about 12 Baker Street.'},
+                {'role': 'assistant', 'content': 'Noted.'},
+            ],
+        })
+        self.assertEqual(response.status_code, 200)
+        sent = json.dumps(body['messages'][1:])
+        self.assertNotIn('0712345678', sent)
+        self.assertNotIn('Baker', sent)
+        self.assertIn('[PHONE_1]', sent)
+
+    def test_a_task_title_with_a_phone_number_does_not_block_the_workspace(self):
+        Task.objects.create(workspace=self.workspace, title='Call 0712345678')
+        response, body = self.chat({'message': 'What is on the board?'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.snapshot(body)['tasks'][0]['title'], 'Call [PHONE_1]')
+
+    def test_a_hidden_detail_cannot_be_written_back_over_the_real_one(self):
+        task = Task.objects.create(workspace=self.workspace, title='Call 0712345678')
+        result = self.propose({'kind': 'task.update', 'arguments': {'task_id': task.id, 'title': 'Call [PHONE_1] today'}})
+        self.assertEqual(result['pending_actions'], [])
+        self.assertIn('hidden personal detail', result['action_error'])
+
+
+class ZuriEditActionTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.daily = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='New Strategy', slug='new-strategy')
+        self.bucket = PlanBucket.objects.create(workspace=self.workspace, workstream=self.daily, name='Publicity')
+
+    def test_a_workstream_is_renamed_after_confirming(self):
+        task = Task.objects.create(workspace=self.workspace, title='Plan', workstream_ref=self.daily, workstream='New Strategy', bucket='Publicity')
+        result = self.propose({'kind': 'workstream.update', 'arguments': {'workstream_id': self.daily.id, 'name': 'Daily Operations'}})
+        [proposal] = result['pending_actions']
+        self.assertEqual(proposal['summary'], 'Rename workstream "New Strategy" to "Daily Operations"')
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+        self.daily.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(self.daily.name, 'Daily Operations')
+        self.assertEqual(task.workstream, 'Daily Operations')
+
+    def test_a_bucket_is_renamed_and_its_tasks_follow(self):
+        task = Task.objects.create(workspace=self.workspace, title='Post', workstream_ref=self.daily, bucket='Publicity')
+        result = self.propose({'kind': 'bucket.update', 'arguments': {'bucket_id': self.bucket.id, 'name': 'Marketing'}})
+        [proposal] = result['pending_actions']
+        self.assertEqual(proposal['summary'], 'Rename bucket "Publicity" on New Strategy to "Marketing"')
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(task.bucket, 'Marketing')
+
+    def test_a_manager_without_the_permission_cannot_rename_a_workstream(self):
+        manager = User.objects.create_user(username='fix-manager@example.com', email='fix-manager@example.com', password='secure-pass-123')
+        Membership.objects.create(workspace=self.workspace, user=manager, role='manager', permissions=['use_ai'])
+        self.client.force_login(manager)
+        result = self.propose({'kind': 'workstream.update', 'arguments': {'workstream_id': self.daily.id, 'name': 'Mine'}})
+        self.assertEqual(result['pending_actions'], [])
+        self.assertIn('permission', result['action_error'])
+
+    def test_the_snapshot_gives_each_bucket_an_id(self):
+        _, body = self.chat({'message': 'List the buckets.'})
+        self.assertIn({'id': self.bucket.id, 'name': 'Publicity', 'project_id': None, 'workstream_id': self.daily.id}, self.snapshot(body)['buckets'])
+
+    def test_a_misspelled_bucket_is_refused_rather_than_created(self):
+        task = Task.objects.create(workspace=self.workspace, title='Post', bucket='Backlog')
+        result = self.propose({'kind': 'task.update', 'arguments': {'task_id': task.id, 'bucket': 'Publicty'}})
+        self.assertEqual(result['pending_actions'], [])
+        self.assertIn('There is no bucket called "Publicty"', result['action_error'])
+        self.assertFalse(PlanBucket.objects.filter(name='Publicty').exists())
+
+    def test_moving_a_project_task_into_a_workstream_bucket_moves_its_board_too(self):
+        project = Project.objects.create(workspace=self.workspace, name='Website')
+        task = Task.objects.create(workspace=self.workspace, title='Post', project_ref=project, project='Website', bucket='Backlog')
+        result = self.propose({'kind': 'task.update', 'arguments': {'task_id': task.id, 'bucket': 'publicity'}})
+        [proposal] = result['pending_actions']
+        self.assertIn('to bucket "Publicity"', proposal['summary'])
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(task.bucket, 'Publicity')
+        self.assertEqual(task.workstream_ref_id, self.daily.id)
+        self.assertIsNone(task.project_ref_id)
+        self.assertEqual(task.project, '')
+
+    def test_a_bucket_name_shared_by_two_boards_has_to_be_qualified(self):
+        other = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='Support', slug='support')
+        PlanBucket.objects.create(workspace=self.workspace, workstream=other, name='Publicity')
+        result = self.propose({'kind': 'task.create', 'arguments': {'title': 'Post', 'bucket': 'Publicity'}})
+        self.assertEqual(result['pending_actions'], [])
+        self.assertIn('More than one board', result['action_error'])
+
+    def test_a_proposal_waits_a_day_and_a_long_summary_is_cut_to_fit(self):
+        task = Task.objects.create(workspace=self.workspace, title='T' * 200, bucket='Backlog')
+        result = self.propose({'kind': 'task.update', 'arguments': {
+            'task_id': task.id, 'bucket': 'Publicity', 'status': 'todo', 'priority': 'high',
+            'due_date': '2026-12-01', 'start_date': '2026-11-30', 'progress_percent': 5,
+            'description': 'd', 'labels': ['a'], 'assignee_ref': 'me', 'blocker_details': 'b',
+        }})
+        action = AiAction.objects.get(id=result['pending_actions'][0]['id'])
+        self.assertLessEqual(len(action.summary), 300)
+        self.assertGreater(action.expires_at, timezone.now() + timedelta(hours=23))
+
+    def test_zuri_is_told_what_became_of_its_earlier_proposals(self):
+        base = {'workspace': self.workspace, 'requested_by': self.owner, 'kind': 'task.create', 'payload': {}}
+        later = timezone.now() + timedelta(hours=1)
+        AiAction.objects.create(**base, summary='Create task "Done one"', status='executed', expires_at=later)
+        AiAction.objects.create(**base, summary='Create task "Broken one"', status='failed', error='Bucket was not found.', expires_at=later)
+        AiAction.objects.create(**base, summary='Create task "Waiting one"', status='pending', expires_at=later)
+        AiAction.objects.create(**base, summary='Create task "Old one"', status='pending', expires_at=timezone.now() - timedelta(minutes=1))
+        _, body = self.chat({'message': 'What happened?'})
+        rows = {row['change']: row for row in self.snapshot(body)['recent_proposals']}
+        self.assertEqual(rows['Create task "Done one"']['status'], 'applied')
+        self.assertEqual(rows['Create task "Broken one"']['reason'], 'Bucket was not found.')
+        self.assertEqual(rows['Create task "Waiting one"']['status'], 'not_confirmed_yet')
+        self.assertEqual(rows['Create task "Old one"']['status'], 'expired')
+
+
+class ZuriSavedChatTests(_ZuriCase):
+    def send(self, method, payload):
+        url = reverse('workspace-ai-library', args=[self.workspace.id])
+        return getattr(self.client, method)(url, data=json.dumps(payload), content_type='application/json')
+
+    def saved(self):
+        return self.client.get(reverse('workspace-ai-library', args=[self.workspace.id])).json()
+
+    def entry(self, chat_id, updated, text='Hi', turns=1):
+        return {'id': chat_id, 'title': text, 'folder': '', 'updatedAt': updated, 'turns': [{'role': 'user', 'content': text}] * turns}
+
+    def test_saving_one_chat_leaves_the_others_in_place(self):
+        self.send('patch', {'upsert': [self.entry('a', '2026-11-01')]})
+        self.send('patch', {'upsert': [self.entry('b', '2026-11-02')]})
+        self.assertEqual([chat['id'] for chat in self.saved()['chats']], ['b', 'a'])
+        self.assertEqual(self.saved()['owner'], self.owner.id)
+
+    def test_an_older_copy_cannot_overwrite_a_newer_one(self):
+        self.send('patch', {'upsert': [self.entry('a', '2026-11-02', 'new')]})
+        self.send('patch', {'upsert': [self.entry('a', '2026-11-01', 'old')]})
+        self.assertEqual(self.saved()['chats'][0]['title'], 'new')
+
+    def test_a_chat_is_removed_only_when_asked(self):
+        self.send('patch', {'upsert': [self.entry('a', '2026-11-01'), self.entry('b', '2026-11-02')]})
+        self.send('patch', {'remove': ['a']})
+        self.assertEqual([chat['id'] for chat in self.saved()['chats']], ['b'])
+
+    def test_a_browser_on_the_old_version_cannot_erase_newer_chats(self):
+        self.send('patch', {'upsert': [self.entry('a', '2026-11-01')]})
+        self.send('put', {'chats': [self.entry('b', '2026-10-01')], 'folders': []})
+        self.assertEqual({chat['id'] for chat in self.saved()['chats']}, {'a', 'b'})
+
+    def test_long_chats_keep_far_more_than_twenty_messages(self):
+        self.send('patch', {'upsert': [self.entry('a', '2026-11-01', turns=150)]})
+        self.assertEqual(len(self.saved()['chats'][0]['turns']), 150)
+
+    def test_folders_survive_a_save_that_does_not_mention_them(self):
+        self.send('patch', {'folders': ['Ops'], 'upsert': [{**self.entry('a', '2026-11-01'), 'folder': 'Ops'}]})
+        self.send('patch', {'upsert': [self.entry('b', '2026-11-02')]})
+        self.assertEqual(self.saved()['folders'], ['Ops'])
+        self.assertEqual({chat['folder'] for chat in self.saved()['chats']}, {'Ops', ''})

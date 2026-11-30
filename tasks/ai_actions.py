@@ -11,10 +11,17 @@ from .board_access import is_board_member, visible_buckets, visible_projects, vi
 from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceDocument
 from .memo_views import memo_list
 from .article_views import article_list
-from .views import task_detail, task_list, project_detail, project_list
+from .views import lookup_value_detail, plan_bucket_detail, task_detail, task_list, project_detail, project_list
 
 
-ACTION_TTL = timedelta(minutes=20)
+# How long a proposal waits for Confirm. People check the board before they
+# agree to a long list, so it is a day rather than minutes. Permissions are
+# checked again when it runs.
+ACTION_TTL = timedelta(hours=24)
+# What Zuri is told about its own earlier proposals.
+RECENT_PROPOSAL_WINDOW = timedelta(hours=48)
+MAX_RECENT_PROPOSALS = 60
+SUMMARY_MAX_CHARS = 300
 # How many rows of each kind the snapshot carries. This is a read window, not a
 # ceiling on the workspace: there is no cap on how many tasks a workspace may
 # hold, and the snapshot says so in as many words (see read_window below) because
@@ -84,6 +91,8 @@ ACTION_FIELDS = {
     'project.create': {'name', 'description', 'status', 'due_date', 'start_date', 'end_date'},
     'project.update': {'project_id', 'name', 'description', 'status', 'due_date', 'start_date', 'end_date'},
     'project.delete': {'project_id'},
+    'workstream.update': {'workstream_id', 'name'},
+    'bucket.update': {'bucket_id', 'name'},
     'memo.create': {'title', 'body', 'banner_days', 'kind', 'due_date'},
     'article.create': {'title', 'body'},
 }
@@ -105,12 +114,31 @@ UK_PHONE_PATTERN = re.compile(r'(?<!\w)0\d{3,4}\s?\d{3,4}\s?\d{3,4}(?!\w)')
 BARE_NUMBER_PATTERN = re.compile(r'(?<!\d)\d{10,15}(?!\d)')
 SSN_PATTERN = re.compile(r'(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)')
 NI_PATTERN = re.compile(r'\b[A-CEGHJ-PR-TW-Z]{2}\s?\d{6}\s?[A-D]\b', re.IGNORECASE)
-CARD_PATTERN = re.compile(r'(?<![\d-])(?:\d[ -]*?){13,19}(?![\d-])')
-ADDRESS_PATTERN = re.compile(
-    r'\b\d{1,5}\s+[A-Za-z0-9][A-Za-z0-9 .\'-]{2,60}\s+'
-    r'(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|court|ct|way)\b',
-    re.IGNORECASE,
+# A card is written as one run of digits or in the groups printed on it. Allowing
+# a space anywhere read two dates side by side as a card number.
+CARD_PATTERN = re.compile(
+    r'(?<![\d-])(?:\d{13,19}|\d{4}(?:[ -]\d{4}){2}[ -]\d{1,7}|\d{4}[ -]\d{6}[ -]\d{4,5})(?![\d-])'
 )
+# A street address is a house number, a name, then a kind of street. Matching any
+# words between the two read "55 blind would likely fail the same way" as an
+# address, so the name may not contain everyday words, and the endings that are
+# also ordinary English ("way", "drive", "court") only count when capitalised.
+_NAME_STOPWORDS = (
+    'a|about|after|all|an|and|any|are|as|at|be|been|before|but|by|can|could|down|each|every|for|from|had|has|have|if|'
+    'in|into|is|it|its|last|less|may|might|more|new|next|no|not|of|off|on|one|or|our|out|over|per|same|should|so|'
+    'some|than|that|the|their|them|then|these|they|this|those|to|up|via|was|we|were|will|with|would|you|your'
+)
+_NAME_WORD = rf"(?!(?i:{_NAME_STOPWORDS})\b)[A-Za-z0-9][A-Za-z0-9'-]*\.?"
+_TITLE_WORD = rf"(?!(?i:{_NAME_STOPWORDS})\b)(?:[A-Z][A-Za-z'-]*\.?|\d+(?:st|nd|rd|th))"
+_HOUSE_NUMBER = r'\b\d{1,5}[A-Za-z]?,?[ \t]+'
+ADDRESS_PATTERN = re.compile(
+    _HOUSE_NUMBER
+    + rf'(?:(?:{_NAME_WORD}[ \t]+){{1,4}}(?i:street|road|avenue|boulevard)\b'
+    + rf'|(?:{_TITLE_WORD}[ \t]+){{1,4}}(?:St|ST|Rd|RD|Ave|AVE|Ln|LN|Lane|LANE|Dr|DR|Drive|DRIVE|Blvd|BLVD|Ct|CT|Court|COURT|Way|WAY)\b)'
+)
+# What the masked form of each kind looks like. A change that carries one back
+# would write the placeholder over the real detail, so it is refused.
+REDACTION_PLACEHOLDER_PATTERN = re.compile(r'\[(?:ADDRESS|EMAIL|CARD|SSN|NI|PHONE|ID)_\d+\]')
 PERSONAL_TOPIC_PATTERN = re.compile(
     r'\b(?:date of birth|d\.?o\.?b\.?|passport number|national insurance|social security|ssn)\b',
     re.IGNORECASE,
@@ -148,22 +176,36 @@ class ActionExecutionError(ValueError):
         self.status = status
 
 
-def _looks_like_personal_data(value):
+PERSONAL_DATA_NAMES = {
+    'ADDRESS': 'a street address',
+    'EMAIL': 'an email address',
+    'CARD': 'a card number',
+    'SSN': 'a social security number',
+    'NI': 'a national insurance number',
+    'PHONE': 'a phone number',
+    'ID': 'a long ID number',
+}
+
+
+def _is_iso_date(value):
+    try:
+        date.fromisoformat(value.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def _find_personal_data(value):
+    """``(what it is, the matching text)`` for the first personal detail, or None."""
     text = str(value or '')
-    if PERSONAL_TOPIC_PATTERN.search(text):
-        return True
-    if EMAIL_PATTERN.search(text) or SSN_PATTERN.search(text) or NI_PATTERN.search(text):
-        return True
-    if ADDRESS_PATTERN.search(text) or CARD_PATTERN.search(text):
-        return True
-    for pattern in (INTERNATIONAL_PHONE_PATTERN, NORTH_AMERICAN_PHONE_PATTERN, UK_PHONE_PATTERN, BARE_NUMBER_PATTERN):
+    topic = PERSONAL_TOPIC_PATTERN.search(text)
+    if topic:
+        return 'a personal detail', topic.group(0)
+    for kind, pattern in REDACTION_PATTERNS:
         for match in pattern.finditer(text):
-            candidate = match.group(0).strip()
-            try:
-                date.fromisoformat(candidate)
-            except ValueError:
-                return True
-    return False
+            if not _is_iso_date(match.group(0)):
+                return PERSONAL_DATA_NAMES[kind], match.group(0).strip()
+    return None
 
 
 class PrivacyRegistry:
@@ -221,20 +263,27 @@ class PrivacyRegistry:
                 text,
                 flags=re.IGNORECASE,
             )
-        if _looks_like_personal_data(text):
+        found = _find_personal_data(text)
+        if found:
+            what, detail = found
             raise PrivacyBoundaryError(
-                'Zuri blocked this request because it contains personal information that cannot leave the workspace.'
+                'Zuri blocked this request because it contains personal information that cannot leave the workspace: '
+                f'"{detail[:80]}" looks like {what}. Remove it and send the message again.'
             )
         return text
+
+    def mask(self, value):
+        """`redact` for callers that only want the text."""
+        return self.redact(value)[0]
 
     def redact(self, value):
         """Replace identities and personal data with numbered placeholders.
 
-        The chat path refuses a message that carries personal data, because the
-        user can be asked to rephrase. A document is different: the user has
-        already asked for a summary of a file they hold, so refusing it leaves
-        them with nothing. Everything matching is swapped for a placeholder
-        instead, and the caller tells the user what was taken out.
+        Only the message the user has just typed is refused for carrying personal
+        data, because they can rephrase it. Everything else - earlier turns,
+        workspace text, documents - is masked instead: refusing it left a chat,
+        or a whole workspace, unable to use Zuri because of one line nobody was
+        in a position to find.
 
         Returns ``(text, counts)`` where ``counts`` maps a kind such as 'EMAIL'
         to the number of replacements made.
@@ -250,6 +299,8 @@ class PrivacyRegistry:
         counts = {}
 
         def _substitute(match, kind):
+            if _is_iso_date(match.group(0)):
+                return match.group(0)
             counts[kind] = counts.get(kind, 0) + 1
             return f'[{kind}_{counts[kind]}]'
 
@@ -348,18 +399,18 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         task_rows.append({
             'id': task.id,
             'code': task.code,
-            'title': registry.protect(task.title),
+            'title': registry.mask(task.title),
             'status': task.status,
             'priority': task.priority,
             'due_date': task.due_date.isoformat() if task.due_date else None,
             'project_id': task.project_ref_id,
-            'project': registry.protect(task.project_ref.name if task.project_ref else task.project),
+            'project': registry.mask(task.project_ref.name if task.project_ref else task.project),
             'workstream_id': task.workstream_ref_id,
-            'workstream': registry.protect(task.workstream_ref.name) if task.workstream_ref else None,
+            'workstream': registry.mask(task.workstream_ref.name) if task.workstream_ref else None,
             'assignee_ref': registry.user_id_to_placeholder.get(task.assignee_id) if task.assignee_id else None,
             'progress_percent': task.progress_percent,
-            'bucket': registry.protect(task.bucket),
-            'labels': [registry.protect(label) for label in (task.labels or [])],
+            'bucket': registry.mask(task.bucket),
+            'labels': [registry.mask(label) for label in (task.labels or [])],
         })
 
     projects = _seen_projects(workspace_id, actor).order_by('name')[:MAX_SNAPSHOT_PROJECTS]
@@ -367,7 +418,7 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
     for project in projects:
         project_rows.append({
             'id': project.id,
-            'name': registry.protect(project.name),
+            'name': registry.mask(project.name),
             'status': project.status,
             'due_date': project.due_date.isoformat() if project.due_date else None,
             'start_date': project.start_date.isoformat() if project.start_date else None,
@@ -395,7 +446,7 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
             text, _ = registry.redact(comment.body)
             comment_rows.append({
                 'task_id': comment.task_id,
-                'task': registry.protect(comment.task.title),
+                'task': registry.mask(comment.task.title),
                 'by': registry.user_id_to_placeholder.get(comment.author_id),
                 'on': comment.created_at.date().isoformat(),
                 'text': text[:SNAPSHOT_SNIPPET_CHARS],
@@ -409,7 +460,7 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
                 continue
             text, _ = registry.redact(snippet)
             document_rows.append({
-                'title': registry.protect(document.title),
+                'title': registry.mask(document.title),
                 'kind': document.kind,
                 'updated': document.updated_at.date().isoformat(),
                 'excerpt': text,
@@ -421,13 +472,14 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
     seen_membership = Membership.objects.filter(workspace_id=workspace_id, user=actor).first()
     workstreams = visible_workstreams(workspace_id, actor, seen_membership).filter(is_active=True).order_by('position', 'name')
     workstream_rows = [
-        {'id': item.id, 'name': registry.protect(item.name), 'project_id': item.project_id}
+        {'id': item.id, 'name': registry.mask(item.name), 'project_id': item.project_id}
         for item in workstreams[:MAX_SNAPSHOT_PROJECTS]
     ]
     buckets = visible_buckets(PlanBucket.objects.filter(workspace_id=workspace_id, is_active=True), workspace_id, actor, seen_membership).order_by('position', 'id')
     bucket_rows = [
         {
-            'name': registry.protect(item.name),
+            'id': item.id,
+            'name': registry.mask(item.name),
             'project_id': item.project_id,
             'workstream_id': item.workstream_id,
         }
@@ -466,12 +518,52 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         'comments_matching_the_question': comment_rows,
         'documents_matching_the_question': document_rows,
         'buckets': bucket_rows,
+        # Named for what it is. Under the key "limits" the model read these as
+        # the workspace's capacity and refused work that would have fitted.
+        'read_window': {
+            'tasks_included': len(task_rows),
+            'tasks_matching_the_question': matched,
+            'tasks_limit': MAX_SNAPSHOT_TASKS,
+            'projects_limit': MAX_SNAPSHOT_PROJECTS,
+            'note': (
+                'How many rows this snapshot carries. It is a read window, not a '
+                'capacity: no workspace is limited to this many tasks or projects, '
+                'and nothing about a full window prevents creating more.'
+            ),
+        },
         # Location and team capacity are owner-only fields.
         'workspace_location': workspace_location,
         'team_capacity': team_capacity,
         'recent_struggles': recent_struggles,
         'actor_is_owner': actor_is_owner,
+        'recent_proposals': _recent_proposals(workspace_id, actor, registry),
     }
+
+
+def _recent_proposals(workspace_id, actor, registry):
+    """What became of the changes Zuri proposed to this person lately.
+
+    The transcript only holds what was said. Without this Zuri could not tell a
+    change that was applied from one that failed or was never confirmed, and it
+    guessed.
+    """
+    now = timezone.now()
+    labels = {'executed': 'applied', 'pending': 'not_confirmed_yet'}
+    actions = (
+        AiAction.objects
+        .filter(workspace_id=workspace_id, requested_by=actor, created_at__gte=now - RECENT_PROPOSAL_WINDOW)
+        .order_by('-created_at', '-id')[:MAX_RECENT_PROPOSALS]
+    )
+    rows = []
+    for action in actions:
+        status = labels.get(action.status, action.status)
+        if action.status == 'pending' and action.expires_at <= now:
+            status = 'expired'
+        row = {'change': registry.mask(action.summary), 'status': status}
+        if action.status == 'failed' and action.error:
+            row['reason'] = registry.mask(action.error)
+        rows.append(row)
+    return rows
 
 
 def action_instructions(snapshot):
@@ -494,7 +586,13 @@ def action_instructions(snapshot):
         'When a request needs more than that, propose the first batch as actions, then say in "answer" how many are left and that the user can reply "continue" for the next batch. '
         'On "continue", skip every task whose title already appears in the snapshot or in your earlier replies and propose the next batch; never propose the same task twice. '
         'A spreadsheet to load in bulk with its own columns belongs in Import data, which previews every row before anything is written. '
-        'Allowed action kinds are task.create, task.update, task.archive, task.delete, project.create, project.update, project.delete, memo.create, and article.create. '
+        'Allowed action kinds are task.create, task.update, task.archive, task.delete, project.create, project.update, project.delete, workstream.update, bucket.update, memo.create, and article.create. '
+        'workstream.update renames an operations workstream and takes workstream_id and name. bucket.update renames a planner bucket and takes bucket_id (the "id" in "buckets") and name. '
+        'The "bucket" of a task must be one the snapshot lists, spelled the same way; moving a task to a bucket in another workstream or project moves it there too. You cannot create buckets or workstreams, so say so when one is needed. '
+        'A change applies only when the user presses Confirm on its card; typing "yes" or "go ahead" applies nothing, so tell them to press Confirm. '
+        'The snapshot\'s "recent_proposals" records what became of your earlier changes: "applied", "failed" (with the reason), "cancelled", "expired" or "not_confirmed_yet". '
+        'Trust it over your memory of the conversation when asked what happened, and never guess why a change is missing. '
+        'Text such as [PHONE_1] or [ADDRESS_1] stands for a personal detail hidden from you; never put it into an action. '
         'memo.create writes a company memo with title (short), body (plain text, no markdown) and optional banner_days (0 to 60, default 7; 0 means no banner). '
         'Set kind to "request" (with an optional due_date, YYYY-MM-DD) when the user wants to ask the team for something they must answer; otherwise leave kind out. '
         'Only owners and managers can post memos; when the user asks for a memo, draft it in full in "answer" and also return the memo.create action so they can confirm or change it. '
@@ -640,6 +738,8 @@ def parse_provider_response(content, registry):
 
 def _clean_string(value, registry, field, max_length):
     text = registry.protect(str(value or '').strip())
+    if REDACTION_PLACEHOLDER_PATTERN.search(text):
+        raise ActionValidationError('A change cannot include a hidden personal detail. Edit that item directly.')
     if len(text) > max_length:
         raise ActionValidationError(f'{field.replace("_", " ").title()} is too long.')
     return text
@@ -709,7 +809,7 @@ def _validate_action(action, registry, workspace_id, actor):
 
     cleaned = {}
     for field, value in arguments.items():
-        if field in {'task_id', 'project_id', 'workstream_id'}:
+        if field in {'task_id', 'project_id', 'workstream_id', 'bucket_id'}:
             if value in ('', None):
                 cleaned[field] = None
             elif isinstance(value, bool) or not isinstance(value, int):
@@ -745,6 +845,10 @@ def _validate_action(action, registry, workspace_id, actor):
                 raise ActionValidationError('Article or memo text is required.')
         elif field in {'title', 'name'}:
             title_limit = 160 if kind == 'memo.create' or field == 'name' else 180 if kind == 'article.create' else 200
+            if kind == 'workstream.update':
+                title_limit = 120
+            elif kind == 'bucket.update':
+                title_limit = 80
             cleaned[field] = _clean_string(value, registry, field, title_limit)
             if not cleaned[field]:
                 raise ActionValidationError(f'{field.title()} is required.')
@@ -802,6 +906,11 @@ def _validate_action(action, registry, workspace_id, actor):
     membership = Membership.objects.filter(workspace_id=workspace_id, user=actor).first()
     if membership is None:
         raise ActionValidationError('You do not belong to this workspace.')
+    if kind in {'workstream.update', 'bucket.update'}:
+        _validate_rename(kind, cleaned, membership, workspace_id, actor)
+        return kind, cleaned
+    if kind in {'task.create', 'task.update'}:
+        _place_task(kind, cleaned, registry, workspace_id, actor, membership)
     if kind in DELETE_KINDS:
         if membership.role != 'owner':
             raise ActionValidationError(DELETE_OWNER_ONLY_MESSAGE)
@@ -867,6 +976,88 @@ def _validate_action(action, registry, workspace_id, actor):
     return kind, cleaned
 
 
+def _validate_rename(kind, cleaned, membership, workspace_id, actor):
+    if not cleaned.get('name'):
+        raise ActionValidationError('A new name is required.')
+    if kind == 'workstream.update':
+        if not membership.has_permission('manage_workstreams'):
+            raise ActionValidationError('You do not have permission to rename workstreams.')
+        found = visible_workstreams(workspace_id, actor, membership).filter(
+            id=cleaned.get('workstream_id'), is_active=True,
+        ).exists()
+        if not found:
+            raise ActionValidationError('Workstream was not found in this workspace.')
+        return
+    if membership.role not in {'owner', 'manager'}:
+        raise ActionValidationError('Only owners and managers can rename buckets.')
+    buckets = PlanBucket.objects.filter(workspace_id=workspace_id, is_active=True)
+    if not visible_buckets(buckets, workspace_id, actor, membership).filter(id=cleaned.get('bucket_id')).exists():
+        raise ActionValidationError('Bucket was not found in this workspace.')
+
+
+def _place_task(kind, cleaned, registry, workspace_id, actor, membership):
+    """Settle which bucket, workstream and project a task change lands in.
+
+    A task names its bucket in words, so a misspelling used to create a stray
+    bucket, and a move between boards that named only the bucket left the task
+    filed under the old one, where no column drew it.
+    """
+    task = None
+    if kind == 'task.update':
+        task = _seen_tasks(workspace_id, actor).filter(id=cleaned.get('task_id')).first()
+        if task is None:
+            return
+    current_project = task.project_ref_id if task else None
+    current_workstream = task.workstream_ref_id if task else None
+
+    if cleaned.get('bucket'):
+        asked = cleaned['bucket']
+        wanted = asked.casefold()
+        active = PlanBucket.objects.filter(workspace_id=workspace_id, is_active=True).order_by('position', 'id')
+        matches = [
+            bucket for bucket in visible_buckets(active, workspace_id, actor, membership)
+            if wanted in {bucket.name.casefold(), registry.mask(bucket.name).casefold()}
+        ]
+        if not matches:
+            # Backlog is the one bucket the app creates on demand.
+            if wanted != 'backlog':
+                raise ActionValidationError(
+                    f'There is no bucket called "{asked}". Choose an existing bucket, or create it in the planner first.'
+                )
+            cleaned['bucket'] = 'Backlog'
+        else:
+            unscoped = [item for item in matches if not item.project_id and not item.workstream_id]
+            if cleaned.get('workstream_id'):
+                fitting = [item for item in matches if item.workstream_id == cleaned['workstream_id']] or unscoped
+            elif cleaned.get('project_id'):
+                fitting = [item for item in matches if item.project_id == cleaned['project_id']] or unscoped
+            else:
+                same_place = [
+                    item for item in matches
+                    if (current_workstream and item.workstream_id == current_workstream)
+                    or (current_project and item.project_id == current_project)
+                ]
+                fitting = same_place or unscoped or matches
+            if not fitting:
+                raise ActionValidationError(f'The bucket "{asked}" belongs to a different board.')
+            if len({(item.project_id, item.workstream_id) for item in fitting}) > 1:
+                raise ActionValidationError(
+                    f'More than one board has a bucket called "{asked}". Say which workstream or project.'
+                )
+            bucket = fitting[0]
+            cleaned['bucket'] = bucket.name
+            if bucket.workstream_id and bucket.workstream_id != current_workstream:
+                cleaned['workstream_id'] = bucket.workstream_id
+            elif bucket.project_id and bucket.project_id != current_project:
+                cleaned['project_id'] = bucket.project_id
+
+    # A task sits on one board: moving it to one takes it off the other.
+    if cleaned.get('workstream_id') and current_project and not cleaned.get('project_id'):
+        cleaned['project_id'] = None
+    if cleaned.get('project_id') and current_workstream and not cleaned.get('workstream_id'):
+        cleaned['workstream_id'] = None
+
+
 def _action_payload(kind, arguments, registry):
     payload = dict(arguments)
     if kind in {'task.create', 'task.update'} and 'assignee_ref' in payload:
@@ -876,10 +1067,21 @@ def _action_payload(kind, arguments, registry):
             payload[field] = registry.expand(value)
         elif isinstance(value, list):
             payload[field] = [registry.expand(item) if isinstance(item, str) else item for item in value]
+    # The project's name is also kept as text on the task; clear it with the link.
+    if kind == 'task.update' and 'project_id' in payload and payload['project_id'] is None:
+        payload['project'] = ''
     return payload
 
 
 def _action_summary(kind, payload, registry):
+    if kind == 'workstream.update':
+        item = LookupValue.objects.filter(id=payload.get('workstream_id')).only('name').first()
+        return f'Rename workstream "{item.name if item else "Unknown"}" to "{payload.get("name")}"'
+    if kind == 'bucket.update':
+        item = PlanBucket.objects.filter(id=payload.get('bucket_id')).select_related('workstream', 'project').first()
+        board = (item.workstream or item.project) if item else None
+        where = f' on {board.name}' if board else ''
+        return f'Rename bucket "{item.name if item else "Unknown"}"{where} to "{payload.get("name")}"'
     if kind == 'task.archive':
         task = Task.objects.filter(id=payload.get('task_id')).only('title').first()
         title = registry.expand(task.title if task else 'Unknown task')[:140]
@@ -906,9 +1108,12 @@ def _action_summary(kind, payload, registry):
         return f'Create task "{detail}"'
     if kind == 'task.update':
         task = Task.objects.filter(id=payload.get('task_id')).only('title').first()
-        fields = sorted(field for field in payload if field != 'task_id')
-        labels = ', '.join(field.replace('_', ' ') for field in fields)
-        return f'Update task "{registry.expand(task.title if task else "Unknown task")}" ({labels})'
+        names = {'workstream_id': 'workstream', 'project_id': 'project', 'assignee_id': 'assignee'}
+        fields = sorted({names.get(field, field.replace('_', ' ')) for field in payload if field != 'task_id'})
+        title = registry.expand(task.title if task else 'Unknown task')
+        # The bucket is named because a list of moves is unreadable without it.
+        moved = f' to bucket "{payload["bucket"]}"' if payload.get('bucket') else ''
+        return f'Update task "{title}" ({", ".join(fields)}){moved}'
     if kind == 'project.create':
         return f'Create project "{registry.expand(payload.get("name") or "Untitled project")}"'
     project = Project.objects.filter(id=payload.get('project_id')).only('name').first()
@@ -926,7 +1131,7 @@ def create_action_proposal(action, registry, workspace_id, actor):
         requested_by=actor,
         kind=kind,
         payload=payload,
-        summary=_action_summary(kind, payload, registry),
+        summary=_action_summary(kind, payload, registry)[:SUMMARY_MAX_CHARS],
         expires_at=timezone.now() + ACTION_TTL,
     )
     return proposal
@@ -991,7 +1196,7 @@ def execute_action(action, actor):
         return _call_view(task_detail, request, task_id=task_id)
     if action.kind in DELETE_KINDS:
         # Checked again here, not just when the proposal was made: the role can
-        # change in the 20 minutes a proposal stays open.
+        # change while a proposal stays open.
         if not Membership.objects.filter(workspace_id=action.workspace_id, user=actor, role='owner').exists():
             raise ActionExecutionError(DELETE_OWNER_ONLY_MESSAGE, 403)
         if action.kind == 'task.delete':
@@ -1010,6 +1215,12 @@ def execute_action(action, actor):
         request = factory.delete(f'/api/workspaces/{action.workspace_id}/projects/{project_id}/')
         request.user = actor
         return _call_view(project_detail, request, workspace_id=action.workspace_id, project_id=project_id)
+    if action.kind in {'workstream.update', 'bucket.update'}:
+        request = factory.patch('/api/rename/', data=json.dumps({'name': action.payload.get('name')}), content_type='application/json')
+        request.user = actor
+        if action.kind == 'workstream.update':
+            return _call_view(lookup_value_detail, request, workspace_id=action.workspace_id, value_id=action.payload.get('workstream_id'))
+        return _call_view(plan_bucket_detail, request, workspace_id=action.workspace_id, bucket_id=action.payload.get('bucket_id'))
     if action.kind == 'memo.create':
         request = factory.post(f'/api/workspaces/{action.workspace_id}/memos/', data=json.dumps(action.payload), content_type='application/json')
         request.user = actor

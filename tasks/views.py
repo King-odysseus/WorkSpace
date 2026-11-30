@@ -3990,6 +3990,9 @@ def lookup_value_detail(request, workspace_id, value_id):
         value.save()
     except IntegrityError:
         return JsonResponse({'error': 'This lookup value already exists in the selected scope.'}, status=409)
+    if 'name' in payload and value.kind in {'workstream', 'phase'}:
+        # Tasks also keep the name as text, which is what several views print.
+        Task.objects.filter(**{f'{value.kind}_ref': value}).update(**{value.kind: value.name})
     record_activity(
         workspace_id, request.user, 'lookup_value_updated',
         f'{request.user.get_full_name() or request.user.email} updated {value.kind} {value.name}.',
