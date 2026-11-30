@@ -15,6 +15,8 @@ export const AI_STORED_TURNS = 200
 export const AI_FOLDER_LIMIT = 20
 export const AI_FOLDER_NAME_LIMIT = 40
 export const AI_CHANGED_EVENT = 'workspace:ai-chats-changed'
+// How long the server will still put a change back.
+const AI_UNDO_WINDOW_MS = 24 * 60 * 60 * 1000
 
 const AI_ARCHIVE_LIMIT = 100
 const AI_SAVE_BATCH = 10
@@ -32,6 +34,7 @@ const keyFor = workspaceId => ({
   folders: `workspace-ai-folders:${workspaceId}`,
   unsaved: `workspace-ai-unsaved:${workspaceId}`,
   synced: `workspace-ai-synced:${workspaceId}`,
+  undo: `workspace-ai-undo:${workspaceId}`,
   owner: `workspace-ai-owner:${workspaceId}`,
 })
 
@@ -157,6 +160,20 @@ function openChatId(workspaceId) {
   return created
 }
 
+// The last confirmed changes that can still be put back. Stored so the offer is
+// still there after the reader has gone to look at the board.
+function readUndoable(workspaceId) {
+  const stored = read(keyFor(workspaceId).undo, [])
+  if (!Array.isArray(stored)) return []
+  const earliest = Date.now() - AI_UNDO_WINDOW_MS
+  return stored.filter(entry => entry && typeof entry.id === 'number' && entry.at > earliest)
+}
+
+export function setUndoable(workspaceId, entries) {
+  writeList(keyFor(workspaceId).undo, entries)
+  emit(workspaceId)
+}
+
 export function readAssistantState(workspaceId) {
   const keys = keyFor(workspaceId)
   const chatId = openChatId(workspaceId)
@@ -169,6 +186,7 @@ export function readAssistantState(workspaceId) {
     folders: readFolders(workspaceId),
     folder: typeof folder === 'string' ? folder : '',
     busy: busyChats.has(chatId),
+    undoable: readUndoable(workspaceId),
     unsaved: saveFailed.has(workspaceId) && hasUnsaved(readUnsaved(workspaceId)),
   }
 }

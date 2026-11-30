@@ -30,7 +30,7 @@ from .models import AiAction, AiChatLibrary, AiUsage, Membership, Workspace, Wor
 from .document_text import clip_text, extract_document_text, read_image_for_vision
 from .file_responses import stored_file_response
 from .sanitize import sanitize_document_content
-from .views import parse_int, require_workspace_member
+from .views import one_notification_per_person, parse_int, require_workspace_member
 from .ai_actions import (
     MAX_ACTION_BATCH,
     MISSING_ACTIONS_NOTE,
@@ -39,6 +39,7 @@ from .ai_actions import (
     ActionValidationError,
     PrivacyBoundaryError,
     PrivacyRegistry,
+    action_group,
     action_instructions,
     build_workspace_snapshot,
     create_action_proposal,
@@ -814,7 +815,7 @@ def workspace_ai_chat(request, workspace_id):
         _record_usage(workspace_id, request.user, result, retried)
         payload = {
             'answer': reply,
-            'pending_actions': [proposal.as_dict() for proposal in pending_actions],
+            'pending_actions': [{**proposal.as_dict(), 'group': action_group(proposal)} for proposal in pending_actions],
             'document': document_meta,
             # How many proposals the batch cap left out, so the composer can keep
             # the attached file for the "continue" that fetches the next batch.
@@ -834,54 +835,64 @@ def workspace_ai_chat(request, workspace_id):
         return JsonResponse({'error': f'AI service unavailable: {exc}'}, status=502)
 
 
-@require_http_methods(['POST'])
-def workspace_ai_action(request, workspace_id, action_id):
+# Enough for a full proposal batch and any left on the card from before it.
+AI_ACTION_BATCH_IDS = 100
+AI_DECISIONS = {'confirm', 'cancel', 'undo'}
+
+
+def _decision_request(request, workspace_id):
+    """Check who is deciding and read the body: ``(payload, decision, error)``."""
     membership, error = require_workspace_member(request, workspace_id)
     if error:
-        return error
+        return None, None, error
     setting = _setting(workspace_id)
     if not membership.has_permission('use_ai'):
-        return JsonResponse({'error': 'You do not have permission to use Zuri.'}, status=403)
+        return None, None, JsonResponse({'error': 'You do not have permission to use Zuri.'}, status=403)
     if not setting.ai_enabled or (membership.role == 'member' and request.user.id not in (setting.ai_user_ids or [])):
-        return JsonResponse({'error': 'Zuri has not been enabled for your account.'}, status=403)
+        return None, None, JsonResponse({'error': 'Zuri has not been enabled for your account.'}, status=403)
     try:
         payload = json.loads(request.body or '{}')
     except json.JSONDecodeError:
-        return JsonResponse({'error': 'Request body must be valid JSON.'}, status=400)
-    decision = str(payload.get('decision') or '').strip().lower()
-    if decision not in {'confirm', 'cancel', 'undo'}:
-        return JsonResponse({'error': 'Decision must be confirm, cancel or undo.'}, status=400)
+        return None, None, JsonResponse({'error': 'Request body must be valid JSON.'}, status=400)
+    decision = str(payload.get('decision') or '').strip().lower() if isinstance(payload, dict) else ''
+    if decision not in AI_DECISIONS:
+        return None, None, JsonResponse({'error': 'Decision must be confirm, cancel or undo.'}, status=400)
+    return payload, decision, None
+
+
+def _decide_action(workspace_id, action_id, user, decision):
+    """Carry out one decision on one proposal: ``(response body, status)``."""
     with transaction.atomic():
         action = (
             AiAction.objects
             .select_for_update()
-            .filter(id=action_id, workspace_id=workspace_id, requested_by=request.user)
+            .filter(id=action_id, workspace_id=workspace_id, requested_by=user)
             .first()
         )
         if action is None:
-            return JsonResponse({'error': 'Pending Zuri action was not found.'}, status=404)
+            return {'error': 'Pending Zuri action was not found.'}, 404
         if decision == 'undo':
             try:
-                action.result = undo_action(action, request.user)
+                action.result = undo_action(action, user)
             except (ActionExecutionError, ValueError) as exc:
-                return JsonResponse({'error': str(exc), 'action': action.as_dict()}, status=getattr(exc, 'status', 400))
+                return {'error': str(exc), 'action': action.as_dict()}, getattr(exc, 'status', 400)
             action.save(update_fields=['result'])
-            return JsonResponse({'action': action.as_dict()})
+            return {'action': action.as_dict()}, 200
         if action.status != 'pending':
-            return JsonResponse({'action': action.as_dict()})
+            return {'action': action.as_dict()}, 200
         if timezone.now() >= action.expires_at:
             action.status = 'expired'
             action.error = 'This action expired before it was confirmed.'
             action.resolved_at = timezone.now()
             action.save(update_fields=['status', 'error', 'resolved_at'])
-            return JsonResponse({'error': action.error, 'action': action.as_dict()}, status=409)
+            return {'error': action.error, 'action': action.as_dict()}, 409
         if decision == 'cancel':
             action.status = 'cancelled'
             action.resolved_at = timezone.now()
             action.save(update_fields=['status', 'resolved_at'])
-            return JsonResponse({'action': action.as_dict()})
+            return {'action': action.as_dict()}, 200
         try:
-            action.result = execute_action(action, request.user)
+            action.result = execute_action(action, user)
             action.status = 'executed'
             action.error = ''
             action.resolved_at = timezone.now()
@@ -891,8 +902,47 @@ def workspace_ai_action(request, workspace_id, action_id):
             action.error = str(exc)
             action.resolved_at = timezone.now()
             action.save(update_fields=['status', 'error', 'resolved_at'])
-            return JsonResponse({'error': str(exc), 'action': action.as_dict()}, status=getattr(exc, 'status', 400))
-    return JsonResponse({'action': action.as_dict()})
+            return {'error': str(exc), 'action': action.as_dict()}, getattr(exc, 'status', 400)
+    return {'action': action.as_dict()}, 200
+
+
+@require_http_methods(['POST'])
+def workspace_ai_action(request, workspace_id, action_id):
+    _, decision, error = _decision_request(request, workspace_id)
+    if error:
+        return error
+    with one_notification_per_person(request.user):
+        body, status = _decide_action(workspace_id, action_id, request.user, decision)
+    return JsonResponse(body, status=status)
+
+
+@require_http_methods(['POST'])
+def workspace_ai_action_batch(request, workspace_id):
+    """One decision on several proposals, each succeeding or failing on its own."""
+    payload, decision, error = _decision_request(request, workspace_id)
+    if error:
+        return error
+    ids = payload.get('ids')
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= AI_ACTION_BATCH_IDS
+            or not all(isinstance(item, int) and not isinstance(item, bool) for item in ids)):
+        return JsonResponse({'error': f'Choose between 1 and {AI_ACTION_BATCH_IDS} proposals.'}, status=400)
+    ids = list(dict.fromkeys(ids))
+    order = ids
+    if decision == 'undo':
+        # Newest change first, so two edits to one record unwind in turn.
+        resolved = dict(
+            AiAction.objects.filter(id__in=ids, workspace_id=workspace_id, requested_by=request.user)
+            .values_list('id', 'resolved_at')
+        )
+        order = sorted(ids, key=lambda item: (resolved.get(item) is not None, resolved.get(item), item), reverse=True)
+    results = {}
+    with one_notification_per_person(request.user):
+        for action_id in order:
+            body, status = _decide_action(workspace_id, action_id, request.user, decision)
+            results[action_id] = {
+                'id': action_id, 'ok': status < 400, 'error': body.get('error', ''), 'action': body.get('action'),
+            }
+    return JsonResponse({'results': [results[action_id] for action_id in ids]})
 
 
 @require_http_methods(['GET', 'POST'])

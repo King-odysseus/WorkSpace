@@ -1,6 +1,8 @@
 import json
 import re
 import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -248,6 +250,55 @@ def notification_deep_link(notification_id, target_type='', target_id='', messag
     return f'/?{urlencode(params)}'
 
 
+# While a batch of changes runs, the notifications it raises wait here.
+_held_notifications = ContextVar('held_notifications', default=None)
+BATCH_NOTIFICATION_NAMES = 5
+
+
+@contextmanager
+def one_notification_per_person(actor):
+    """Send each person one notification for everything a batch changed for them.
+
+    Confirming twenty assignments at once used to send their new owner twenty
+    alerts. Webhooks still hear every event; only what people receive is folded.
+    """
+    held = []
+    token = _held_notifications.set(held)
+    try:
+        yield
+    finally:
+        _held_notifications.reset(token)
+        _send_held_notifications(actor, held)
+
+
+def _send_held_notifications(actor, held):
+    by_person = {}
+    for item in held:
+        by_person.setdefault((item['workspace_id'], item['recipient'].id), []).append(item)
+    actor_name = actor.get_full_name() or actor.email or actor.username
+    for items in by_person.values():
+        if len(items) == 1:
+            create_notification(**items[0], notify_webhooks=False)
+            continue
+        assigned = [item for item in items if item['kind'] == 'task_assigned']
+        lead = (assigned or items)[0]
+        if assigned:
+            title = f'You were assigned {len(assigned)} tasks.' if len(assigned) > 1 else lead['title']
+            names = [item['body'] for item in assigned]
+        else:
+            title = f'{actor_name} made {len(items)} changes.'
+            names = [item['title'].split(': ', 1)[-1] for item in items]
+        names = list(dict.fromkeys(name for name in names if name))
+        body = '; '.join(names[:BATCH_NOTIFICATION_NAMES])
+        if len(names) > BATCH_NOTIFICATION_NAMES:
+            body = f'{body} and {len(names) - BATCH_NOTIFICATION_NAMES} more'
+        create_notification(
+            lead['workspace_id'], lead['recipient'], lead['kind'], title[:200], body[:500],
+            target_type=lead['target_type'], target_id=lead['target_id'],
+            immediate=any(item['immediate'] for item in items), notify_webhooks=False,
+        )
+
+
 def create_notification(workspace_id, recipient, kind, title, body='', target_type='', target_id='', group_key='', immediate=True, message_id=None, notify_webhooks=True):
     """``message_id`` marks an alert that is about one chat message, so opening it
     can land on that message inside the thread. It is stored in ``group_key`` as
@@ -263,6 +314,16 @@ def create_notification(workspace_id, recipient, kind, title, body='', target_ty
     if preference_field:
         if preference is not None and not getattr(preference, preference_field):
             return None
+    held = _held_notifications.get()
+    if held is not None and recipient is not None:
+        if notify_webhooks:
+            notify_workspace_webhooks(workspace_id, kind, title, body, target_type=target_type, target_id=target_id)
+        held.append({
+            'workspace_id': workspace_id, 'recipient': recipient, 'kind': kind, 'title': title, 'body': body,
+            'target_type': target_type, 'target_id': target_id, 'group_key': group_key,
+            'immediate': immediate, 'message_id': message_id,
+        })
+        return None
     notification = WorkspaceNotification.objects.create(workspace_id=workspace_id, recipient=recipient, kind=kind, title=title, body=body, target_type=target_type, target_id=str(target_id) if target_id else '', group_key=group_key)
     if notify_webhooks:
         notify_workspace_webhooks(workspace_id, kind, title, body, target_type=target_type, target_id=target_id)

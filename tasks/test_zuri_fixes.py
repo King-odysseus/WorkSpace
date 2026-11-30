@@ -12,7 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
-from .models import AiAction, AiUsage, LookupValue, Membership, PlanBucket, Project, Task, Workspace
+from .models import AiAction, AiUsage, LookupValue, Membership, PlanBucket, Project, Task, Workspace, WorkspaceNotification
 from .workspace_tools import _setting
 
 
@@ -409,4 +409,108 @@ class ZuriStructuredReplyTests(_ZuriCase):
     def test_a_claude_reply_in_text_is_still_read(self):
         reply, _ = self.send('claude', [{'content': [{'type': 'text', 'text': 'Just words.'}]}])
         self.assertEqual(reply['answer'], 'Just words.')
+
+
+class ZuriBatchAndUndoTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.member = User.objects.create_user(username='fix-member@example.com', email='fix-member@example.com', password='secure-pass-123', first_name='Dana', last_name='Cole')
+        Membership.objects.create(workspace=self.workspace, user=self.member, role='member')
+        self.board = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='November', slug='november')
+        PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='General')
+        PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='Publicity')
+        self.tasks = [
+            Task.objects.create(workspace=self.workspace, title=f'Task {index}', workstream_ref=self.board, workstream='November', bucket='General')
+            for index in range(3)
+        ]
+
+    def member_ref(self):
+        registry = PrivacyRegistry(self.workspace.id, self.owner)
+        return registry.user_id_to_placeholder[self.member.id]
+
+    def assignments(self):
+        return self.propose(*[
+            {'kind': 'task.update', 'arguments': {'task_id': task.id, 'assignee_ref': self.member_ref()}}
+            for task in self.tasks
+        ])['pending_actions']
+
+    def batch(self, decision, ids):
+        response = self.client.post(
+            reverse('workspace-ai-action-batch', args=[self.workspace.id]),
+            data=json.dumps({'decision': decision, 'ids': ids}), content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()['results']
+
+    def owners_of_tasks(self):
+        return [Task.objects.get(id=task.id).assignee_id for task in self.tasks]
+
+    def test_proposals_are_grouped_by_who_receives_them(self):
+        self.assertEqual({item['group'] for item in self.assignments()}, {'Dana Cole'})
+
+    def test_a_batch_sends_the_new_owner_one_notification(self):
+        ids = [item['id'] for item in self.assignments()]
+        results = self.batch('confirm', ids)
+        self.assertEqual([item['ok'] for item in results], [True, True, True])
+        self.assertEqual(self.owners_of_tasks(), [self.member.id] * 3)
+        [notice] = WorkspaceNotification.objects.filter(recipient=self.member, kind='task_assigned')
+        self.assertEqual(notice.title, 'You were assigned 3 tasks.')
+        self.assertEqual(notice.body, 'Task 0; Task 1; Task 2')
+
+    def test_only_the_chosen_proposals_run(self):
+        ids = [item['id'] for item in self.assignments()]
+        self.batch('confirm', ids[:2])
+        self.assertEqual(self.owners_of_tasks(), [self.member.id, self.member.id, None])
+        self.assertEqual(AiAction.objects.get(id=ids[2]).status, 'pending')
+
+    def test_one_failure_does_not_stop_the_rest(self):
+        ids = [item['id'] for item in self.assignments()]
+        Task.objects.filter(id=self.tasks[0].id).delete()
+        results = self.batch('confirm', ids)
+        self.assertEqual([item['ok'] for item in results], [False, True, True])
+        self.assertTrue(results[0]['error'])
+
+    def test_assignments_can_be_undone_together(self):
+        ids = [item['id'] for item in self.assignments()]
+        self.batch('confirm', ids)
+        self.assertEqual([item['ok'] for item in self.batch('undo', ids)], [True, True, True])
+        self.assertEqual(self.owners_of_tasks(), [None, None, None])
+        self.assertFalse(self.batch('undo', ids)[0]['ok'])
+
+    def test_a_move_and_a_status_change_are_undone_exactly(self):
+        task = self.tasks[0]
+        [proposal] = self.propose({'kind': 'task.update', 'arguments': {'task_id': task.id, 'bucket': 'Publicity', 'status': 'done'}})['pending_actions']
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+        self.assertEqual(self.batch('undo', [proposal['id']])[0]['error'], '')
+        task.refresh_from_db()
+        self.assertEqual((task.bucket, task.status, task.progress_percent, task.workstream_ref_id), ('General', 'todo', 0, self.board.id))
+        self.assertIsNone(task.actual_completion_date)
+
+    def test_renames_and_an_archive_can_be_undone(self):
+        proposals = self.propose(
+            {'kind': 'workstream.update', 'arguments': {'workstream_id': self.board.id, 'name': 'December'}},
+            {'kind': 'task.archive', 'arguments': {'task_id': self.tasks[1].id}},
+        )['pending_actions']
+        ids = [item['id'] for item in proposals]
+        self.batch('confirm', ids)
+        self.assertEqual([item['error'] for item in self.batch('undo', ids)], ['', ''])
+        self.board.refresh_from_db()
+        self.assertEqual(self.board.name, 'November')
+        self.assertEqual(Task.objects.get(id=self.tasks[1].id).state, 'active')
+
+    def test_undo_never_overwrites_a_later_change(self):
+        [proposal] = self.propose({'kind': 'task.update', 'arguments': {'task_id': self.tasks[0].id, 'priority': 'high'}})['pending_actions']
+        self.confirm(proposal['id'])
+        Task.objects.filter(id=self.tasks[0].id).update(priority='urgent')
+        [result] = self.batch('undo', [proposal['id']])
+        self.assertIn('changed again', result['error'])
+        self.assertEqual(Task.objects.get(id=self.tasks[0].id).priority, 'urgent')
+
+    def test_another_person_cannot_decide_my_proposals(self):
+        ids = [item['id'] for item in self.assignments()]
+        manager = User.objects.create_user(username='fix-other@example.com', email='fix-other@example.com', password='secure-pass-123')
+        Membership.objects.create(workspace=self.workspace, user=manager, role='manager')
+        self.client.force_login(manager)
+        self.assertEqual({item['ok'] for item in self.batch('confirm', ids)}, {False})
+        self.assertEqual(self.owners_of_tasks(), [None, None, None])
 

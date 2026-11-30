@@ -1101,6 +1101,19 @@ def _action_payload(kind, arguments, registry):
     return payload
 
 
+def action_group(action):
+    """The heading a proposal sits under on the confirm card."""
+    if action.kind in DELETE_KINDS:
+        return 'Deletions'
+    payload = action.payload
+    if 'assignee_id' in payload or 'assignee_ids' in payload:
+        ids = payload.get('assignee_ids') or [payload.get('assignee_id')]
+        users = User.objects.filter(id__in=[value for value in ids if value])
+        names = sorted(user.get_full_name() or user.email for user in users)
+        return ', '.join(names) or 'Unassigned'
+    return 'Other changes'
+
+
 def _nothing_to_change(kind, payload):
     """Why a proposal would leave the workspace as it is, or None if it would not.
 
@@ -1259,17 +1272,80 @@ def _task_restore_fields(task):
     }
 
 
+def _fields_to_remember(payload):
+    """Every task field a change can move, so putting it back leaves nothing behind."""
+    fields = set(payload) - {'task_id'}
+    if fields & {'assignee_id', 'assignee_ids'}:
+        fields = (fields - {'assignee_id', 'assignee_ids'}) | {'assignee_ids'}
+    if fields & {'bucket', 'project', 'project_id', 'workstream_id'}:
+        fields |= {'bucket', 'project', 'project_id', 'workstream_id'}
+    if fields & {'status', 'progress_percent'}:
+        fields |= {'status', 'progress_percent', 'actual_completion_date', 'blocker_details'}
+    return sorted(fields)
+
+
+def _task_values(task_id, fields):
+    task = Task.objects.get(id=task_id)
+    columns = {'project_id': 'project_ref_id', 'workstream_id': 'workstream_ref_id'}
+    values = {}
+    for field in fields:
+        if field == 'assignee_ids':
+            values[field] = [user.id for user in task.assignee_users()]
+            continue
+        value = getattr(task, columns.get(field, field))
+        values[field] = value.isoformat() if isinstance(value, date) else value
+    return values
+
+
+def _current_values(action, before):
+    """What the thing an edit changed looks like now, in the shape it was remembered."""
+    if action.kind == 'task.update':
+        return _task_values(action.payload.get('task_id'), sorted(before))
+    if action.kind == 'task.archive':
+        return {'state': Task.objects.get(id=action.payload.get('task_id')).state}
+    if action.kind == 'workstream.update':
+        return {'name': LookupValue.objects.get(id=action.payload.get('workstream_id')).name}
+    return {'name': PlanBucket.objects.get(id=action.payload.get('bucket_id')).name}
+
+
+def _change_in_place(action, actor, changes):
+    """PATCH the record an edit is about, through the same endpoint the app uses."""
+    request = RequestFactory().patch('/api/zuri-change/', data=json.dumps(changes), content_type='application/json')
+    request.user = actor
+    if action.kind in {'task.update', 'task.archive'}:
+        return _call_view(task_detail, request, task_id=action.payload.get('task_id'))
+    if action.kind == 'workstream.update':
+        return _call_view(lookup_value_detail, request, workspace_id=action.workspace_id, value_id=action.payload.get('workstream_id'))
+    return _call_view(plan_bucket_detail, request, workspace_id=action.workspace_id, bucket_id=action.payload.get('bucket_id'))
+
+
 def undo_action(action, actor):
-    """Recreate the task a confirmed Zuri delete removed, within a day of it."""
-    restore = (action.result or {}).get('restore')
-    if action.kind != 'task.delete' or action.status != 'executed' or not isinstance(restore, dict):
+    """Put back what a confirmed Zuri change did, within a day of it.
+
+    A deleted task is created again. An edit is reversed only while the record
+    still looks the way the edit left it, so undo never overwrites later work.
+    """
+    result = action.result or {}
+    remembered = result.get('undo')
+    deleted = result.get('restore') if action.kind == 'task.delete' else None
+    if action.status != 'executed' or not (isinstance(deleted, dict) or isinstance(remembered, dict)):
         raise ActionExecutionError('That action cannot be undone.', 409)
-    if (action.result or {}).get('restored_task'):
-        raise ActionExecutionError('That task was already restored.', 409)
-    if not Membership.objects.filter(workspace_id=action.workspace_id, user=actor, role='owner').exists():
+    if result.get('restored_task') or result.get('undone'):
+        raise ActionExecutionError('That was already undone.', 409)
+    if deleted and not Membership.objects.filter(workspace_id=action.workspace_id, user=actor, role='owner').exists():
         raise ActionExecutionError(DELETE_OWNER_ONLY_MESSAGE, 403)
     if action.resolved_at and timezone.now() - action.resolved_at > UNDO_WINDOW:
-        raise ActionExecutionError('It is too late to undo that delete.', 409)
+        raise ActionExecutionError('It is too late to undo that change.', 409)
+    if not deleted:
+        try:
+            current = _current_values(action, remembered['before'])
+        except (Task.DoesNotExist, LookupValue.DoesNotExist, PlanBucket.DoesNotExist):
+            raise ActionExecutionError('What that changed no longer exists.', 404)
+        if current != remembered['after']:
+            raise ActionExecutionError('This was changed again after that edit, so it was not undone.', 409)
+        _change_in_place(action, actor, remembered['before'])
+        return {**result, 'undone': True}
+    restore = deleted
     payload = {key: value for key, value in restore.items() if value not in (None, '')}
     request = RequestFactory().post('/api/tasks/', data=json.dumps(payload), content_type='application/json')
     request.user = actor
@@ -1283,7 +1359,9 @@ def execute_action(action, actor):
         task_id = action.payload.get('task_id')
         request = factory.delete(f'/api/tasks/{task_id}/')
         request.user = actor
-        return _call_view(task_detail, request, task_id=task_id)
+        previous = Task.objects.filter(id=task_id).values_list('state', flat=True).first()
+        result = _call_view(task_detail, request, task_id=task_id)
+        return {**result, 'undo': {'before': {'state': previous}, 'after': {'state': 'archived'}}}
     if action.kind in DELETE_KINDS:
         # Checked again here, not just when the proposal was made: the role can
         # change while a proposal stays open.
@@ -1306,11 +1384,10 @@ def execute_action(action, actor):
         request.user = actor
         return _call_view(project_detail, request, workspace_id=action.workspace_id, project_id=project_id)
     if action.kind in {'workstream.update', 'bucket.update'}:
-        request = factory.patch('/api/rename/', data=json.dumps({'name': action.payload.get('name')}), content_type='application/json')
-        request.user = actor
-        if action.kind == 'workstream.update':
-            return _call_view(lookup_value_detail, request, workspace_id=action.workspace_id, value_id=action.payload.get('workstream_id'))
-        return _call_view(plan_bucket_detail, request, workspace_id=action.workspace_id, bucket_id=action.payload.get('bucket_id'))
+        model, id_field = (LookupValue, 'workstream_id') if action.kind == 'workstream.update' else (PlanBucket, 'bucket_id')
+        previous = model.objects.filter(id=action.payload.get(id_field), workspace_id=action.workspace_id).values_list('name', flat=True).first()
+        result = _change_in_place(action, actor, {'name': action.payload.get('name')})
+        return {**result, 'undo': {'before': {'name': previous}, 'after': {'name': action.payload.get('name')}}}
     if action.kind == 'memo.create':
         request = factory.post(f'/api/workspaces/{action.workspace_id}/memos/', data=json.dumps(action.payload), content_type='application/json')
         request.user = actor
@@ -1332,7 +1409,11 @@ def execute_action(action, actor):
         payload = {key: value for key, value in action.payload.items() if key != 'task_id'}
         request = factory.patch(f'/api/tasks/{task_id}/', data=json.dumps(payload), content_type='application/json')
         request.user = actor
-        return _call_view(task_detail, request, task_id=task_id)
+        fields = _fields_to_remember(action.payload)
+        task = Task.objects.filter(id=task_id, workspace_id=action.workspace_id).first()
+        before = _task_values(task_id, fields) if task else None
+        result = _call_view(task_detail, request, task_id=task_id)
+        return {**result, 'undo': {'before': before, 'after': _task_values(task_id, fields)}}
     if action.kind == 'project.create':
         request = factory.post('/api/projects/', data=json.dumps(action.payload), content_type='application/json')
         request.user = actor

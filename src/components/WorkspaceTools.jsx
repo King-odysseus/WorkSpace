@@ -15,7 +15,7 @@ import Avatar from './Avatar.jsx'
 import FilePreview from './FilePreview.jsx'
 import { ConfirmDialog, WorkspaceViewHeading } from './workspace-ui.jsx'
 import { renderAssistantMarkdown } from '../lib/assistant-markdown.js'
-import { AI_CHANGED_EVENT, AI_CONTEXT_TURNS, AI_FOLDER_LIMIT, AI_FOLDER_NAME_LIMIT, addFolder, appendTurn, deleteChat as deleteStoredChat, fileOpenChat, loadChats, moveChat as moveStoredChat, openChat as openStoredChat, readAssistantState, readPending, removeFolder, saveChats, setChatBusy, setPending, startNewChat } from '../lib/assistant-history.js'
+import { AI_CHANGED_EVENT, AI_CONTEXT_TURNS, AI_FOLDER_LIMIT, AI_FOLDER_NAME_LIMIT, addFolder, appendTurn, deleteChat as deleteStoredChat, fileOpenChat, loadChats, moveChat as moveStoredChat, openChat as openStoredChat, readAssistantState, readPending, removeFolder, saveChats, setChatBusy, setPending, setUndoable, startNewChat } from '../lib/assistant-history.js'
 import { formatDate, formatDateTime, readJsonResponse } from '../lib/workspace-format.js'
 import { FORMULA_ERRORS, columnLabel, evaluateSheet } from '../lib/spreadsheet-formulas.js'
 // The sanitizer moved to its own module so it can be run in a real browser;
@@ -991,12 +991,9 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   const [provider, setProvider] = useState('openai'); const [message, setMessage] = useState(''); const [error, setError] = useState('')
   const [attachment, setAttachment] = useState(null); const [attaching, setAttaching] = useState(false); const [documentNote, setDocumentNote] = useState('')
   const [saved, setSaved] = useState(() => readAssistantState(workspaceId))
-  const { chatId, turns, pending: pendingActions, archive, folders, folder: currentFolder, busy, unsaved } = saved
+  const { chatId, turns, pending: pendingActions, archive, folders, folder: currentFolder, busy, unsaved, undoable } = saved
   const [clearConfirm, setClearConfirm] = useState(null)
   const [historyOpen, setHistoryOpen] = useState(false)
-  // Deleted tasks that can still be put back. In memory only: the window is a day
-  // on the server, but the prompt to undo belongs to the moment it happened.
-  const [undoable, setUndoable] = useState([])
   useEffect(() => {
     const refresh = () => setSaved(readAssistantState(workspaceId))
     const changed = event => { if (event.detail === workspaceId) refresh() }
@@ -1110,49 +1107,66 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   // server only ever executes the one it was asked about. A failure on one entry
   // is recorded against it and the rest still go through, so a single bad row
   // cannot cost the reader the whole list.
-  const resolvePendingActions = async decision => {
-    if (!pendingActions.length || busy) return
+  // One decision on any number of proposals. Several go in a single request, so
+  // the people they affect hear about the batch once.
+  const sendDecision = async (ids, decision) => {
+    const single = ids.length === 1
+    const response = await fetch(`/api/workspaces/${workspaceId}/ai/actions/${single ? ids[0] : 'batch'}/`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }),
+      body: JSON.stringify(single ? { decision } : { decision, ids }),
+    })
+    const result = await response.json()
+    if (single) return [{ id: ids[0], ok: response.ok, error: result.error, action: result.action }]
+    if (!response.ok) throw new Error(result.error || 'The workspace action could not be completed.')
+    return result.results
+  }
+  // Each proposal succeeds or fails on its own, so a single bad row cannot cost
+  // the reader the whole list. Whatever was not chosen stays on the card.
+  const resolvePendingActions = async (decision, chosen = pendingActions) => {
+    if (!chosen.length || busy) return
     const askedIn = chatId
     setChatBusy(workspaceId, askedIn, true)
     setError('')
-    const outcomes = []
-    for (const entry of pendingActions) {
-      try {
-        const response = await fetch(`/api/workspaces/${workspaceId}/ai/actions/${entry.id}/`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ decision }),
-        })
-        const result = await response.json()
-        const action = result.action
-        if (decision === 'confirm' && response.ok && action?.kind === 'memo.create') window.dispatchEvent(new Event('workspace:memos-changed'))
-        if (decision === 'confirm' && response.ok && action?.kind === 'article.create') window.dispatchEvent(new Event('workspace:articles-changed'))
-        if (decision === 'confirm' && response.ok && action?.kind === 'task.delete' && action.result?.restore) {
-          setUndoable(current => [...current, { id: action.id, title: action.result.restore.title }])
-        }
-        outcomes.push({
-          summary: action?.summary || entry.summary,
-          ok: response.ok,
-          // Answered for either way, so it is no longer waiting on this card:
-          // the endpoint returns the action with its settled status.
-          resolved: response.ok || (action && action.status !== 'pending'),
-          message: response.ok ? '' : (result.error || 'The workspace action could not be completed.'),
-        })
-      } catch (requestError) {
-        // The connection is gone, so the rest are not attempted. They stay on
-        // the card, and a retry is idempotent.
-        outcomes.push({ summary: entry.summary, ok: false, resolved: false, message: requestError.message })
-        break
-      }
+    let replies
+    try {
+      replies = await sendDecision(chosen.map(entry => entry.id), decision)
+    } catch (requestError) {
+      // The list stays on screen: whatever ran ran, and a retry is idempotent.
+      setError(requestError.message)
+      setChatBusy(workspaceId, askedIn, false)
+      return
     }
+    const applied = []
+    const outcomes = chosen.map(entry => {
+      const reply = replies.find(item => item.id === entry.id) || { ok: false }
+      const action = reply.action
+      if (decision === 'confirm' && reply.ok) {
+        if (action?.kind === 'memo.create') window.dispatchEvent(new Event('workspace:memos-changed'))
+        if (action?.kind === 'article.create') window.dispatchEvent(new Event('workspace:articles-changed'))
+        const deleted = action?.kind === 'task.delete' ? action.result?.restore : null
+        if (deleted || action?.result?.undo) applied.push({ id: entry.id, kind: action.kind, title: deleted?.title || action.summary || entry.summary, at: Date.now() })
+      }
+      return {
+        id: entry.id,
+        summary: action?.summary || entry.summary,
+        ok: reply.ok,
+        // Answered for either way, so it is no longer waiting on this card:
+        // the endpoint returns the action with its settled status.
+        resolved: reply.ok || Boolean(action && action.status !== 'pending'),
+        message: reply.ok ? '' : (reply.error || 'The workspace action could not be completed.'),
+      }
+    })
+    if (applied.length) setUndoable(workspaceId, applied)
     if (decision === 'confirm' && outcomes.some(outcome => outcome.ok)) window.dispatchEvent(new Event('workspace:data-changed'))
     const content = describeDecision(decision, outcomes)
     if (content) appendTurn(workspaceId, askedIn, { role: 'assistant', content })
-    setPending(workspaceId, askedIn, pendingActions.filter((entry, index) => !outcomes[index]?.resolved))
+    const settled = new Set(outcomes.filter(outcome => outcome.resolved).map(outcome => outcome.id))
+    setPending(workspaceId, askedIn, pendingActions.filter(entry => !settled.has(entry.id)))
     // Distinct messages only: twenty entries failing the same way is one thing
     // to say, not twenty copies of it.
-    const failures = [...new Set(outcomes.filter(outcome => !outcome.ok).map(outcome => outcome.message).filter(Boolean))]
+    const failures = [...new Set(outcomes.filter(outcome => !outcome.ok).map(outcome => outcome.message))]
     if (failures.length) setError(failures.join(' '))
     setChatBusy(workspaceId, askedIn, false)
   }
@@ -1174,32 +1188,33 @@ function useAssistantConversation(workspaceId, transcriptRef) {
       resetComposer()
     })
   }
-  const undoDeletes = async () => {
+  const undoChanges = async () => {
     if (!undoable.length || busy) return
     const askedIn = chatId
     setChatBusy(workspaceId, askedIn, true)
     setError('')
-    const failed = []
-    for (const entry of undoable) {
-      try {
-        const response = await fetch(`/api/workspaces/${workspaceId}/ai/actions/${entry.id}/`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ decision: 'undo' }),
-        })
-        if (!response.ok) failed.push({ ...entry, reason: (await response.json()).error })
-      } catch (requestError) {
-        failed.push({ ...entry, reason: requestError.message })
-      }
+    let replies
+    try {
+      replies = await sendDecision(undoable.map(entry => entry.id), 'undo')
+    } catch (requestError) {
+      setError(requestError.message)
+      setChatBusy(workspaceId, askedIn, false)
+      return
     }
-    const restored = undoable.length - failed.length
-    setUndoable([])
-    if (restored) window.dispatchEvent(new Event('workspace:data-changed'))
-    if (restored) appendTurn(workspaceId, askedIn, { role: 'assistant', content: `Restored ${restored} ${restored === 1 ? 'task' : 'tasks'}. Comments, history and attachments are not restored.` })
-    if (failed.length) setError(failed[0].reason || 'A deleted task could not be restored.')
+    const done = undoable.filter(entry => replies.find(reply => reply.id === entry.id)?.ok)
+    setUndoable(workspaceId, [])
+    if (done.length) {
+      window.dispatchEvent(new Event('workspace:data-changed'))
+      const content = done.every(entry => entry.kind === 'task.delete')
+        ? `Restored ${done.length} ${done.length === 1 ? 'task' : 'tasks'}. Comments, history and attachments are not restored.`
+        : `Undone. ${done.length} ${done.length === 1 ? 'change' : 'changes'}:\n${done.map(entry => `- ${entry.title}`).join('\n')}`
+      appendTurn(workspaceId, askedIn, { role: 'assistant', content })
+    }
+    const failures = [...new Set(replies.filter(reply => !reply.ok).map(reply => reply.error || 'That change could not be undone.'))]
+    if (failures.length) setError(failures.join(' '))
     setChatBusy(workspaceId, askedIn, false)
   }
+  const dismissUndo = () => setUndoable(workspaceId, [])
   const newChat = () => {
     if (busy) return
     startNewChat(workspaceId)
@@ -1240,7 +1255,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     turns, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote,
     attachFile, pasteFile, ask, resolvePendingActions, clearConversation, clearConfirm, setClearConfirm,
     canClear: !busy && (turns.length > 0 || pendingActions.length > 0),
-    archive, folders, currentFolder, chatId, unsaved, historyOpen, setHistoryOpen, undoable, undoDeletes,
+    archive, folders, currentFolder, chatId, unsaved, historyOpen, setHistoryOpen, undoable, undoChanges, dismissUndo,
     newChat, openChat, deleteChat, moveChat, createFolder, deleteFolder,
     canStartNew: !busy && (turns.length > 0 || pendingActions.length > 0),
   }
@@ -1275,6 +1290,79 @@ function CopyMessageButton({ turn }) {
     {state === 'copied' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
     {state !== 'idle' && <span>{label}</span>}
   </button>
+}
+
+// The proposals waiting on an answer. A list can be accepted in part: untick what
+// should not happen, or a whole group such as one person's assignments.
+function PendingActionsCard({ actions, busy, onDecide }) {
+  const [skipped, setSkipped] = useState(() => new Set())
+  const single = actions.length === 1
+  const chosen = actions.filter(entry => single || !skipped.has(entry.id))
+  const destructive = actions.some(isDeleteAction)
+  const deleting = chosen.some(isDeleteAction)
+  const every = chosen.length === actions.length
+  const groups = [...actions.reduce((found, entry) => {
+    const name = entry.group || 'Changes'
+    return found.set(name, [...(found.get(name) || []), entry])
+  }, new Map())]
+  const include = (entries, wanted) => setSkipped(current => {
+    const next = new Set(current)
+    for (const entry of entries) {
+      if (wanted) next.delete(entry.id)
+      else next.add(entry.id)
+    }
+    return next
+  })
+  let confirmLabel = single ? 'Confirm' : every ? 'Confirm all' : `Confirm ${chosen.length} selected`
+  if (deleting) confirmLabel = single ? 'Delete permanently' : every ? 'Delete all permanently' : `Confirm ${chosen.length} selected, with deletions`
+  return <div className={`ai-action-card${destructive ? ' is-destructive' : ''}`} role="group" aria-label={single ? 'Proposed workspace action' : 'Proposed workspace actions'}>
+    <div className="ai-action-copy">
+      <span>
+        {destructive ? <Trash2 size={15} /> : <Sparkles size={15} />}
+        {destructive ? 'Permanent delete - please confirm' : single ? 'Proposed action' : `${actions.length} proposed actions`}
+      </span>
+      {single
+        ? <strong>{actions[0].summary}</strong>
+        : <div className="ai-action-groups">
+          {groups.map(([name, entries]) => {
+            const picked = entries.filter(entry => !skipped.has(entry.id)).length
+            return <section key={name}>
+              {groups.length > 1 && <label className="ai-action-group">
+                <input type="checkbox" checked={picked === entries.length} ref={box => { if (box) box.indeterminate = picked > 0 && picked < entries.length }} onChange={event => include(entries, event.target.checked)} disabled={busy} />
+                <span>{name} ({entries.length})</span>
+              </label>}
+              <ul className="ai-action-list">
+                {entries.map(entry => <li key={entry.id}>
+                  <label>
+                    <input type="checkbox" checked={!skipped.has(entry.id)} onChange={event => include([entry], event.target.checked)} disabled={busy} />
+                    <span>{entry.summary}</span>
+                  </label>
+                </li>)}
+              </ul>
+            </section>
+          })}
+        </div>}
+    </div>
+    <div className="ai-action-buttons">
+      <button type="button" className="secondary-button" onClick={() => onDecide('cancel', actions)} disabled={busy}>{single ? 'Cancel' : 'Cancel all'}</button>
+      <button type="button" className={`primary-button${deleting ? ' is-destructive' : ''}`} onClick={() => onDecide('confirm', chosen)} disabled={busy || !chosen.length}>{deleting ? <Trash2 size={15} /> : <Check size={15} />} {confirmLabel}</button>
+    </div>
+  </div>
+}
+
+function UndoCard({ entries, busy, onUndo, onDismiss }) {
+  const count = entries.length
+  const deletes = entries.every(entry => entry.kind === 'task.delete')
+  const message = deletes
+    ? `${count === 1 ? `Deleted "${entries[0].title}".` : `Deleted ${count} tasks.`} They can be put back for 24 hours, without comments or attachments.`
+    : `${count} ${count === 1 ? 'change' : 'changes'} applied. You can undo ${count === 1 ? 'it' : 'them'} for 24 hours.`
+  return <div className="ai-undo-card" role="status">
+    <span>{message}</span>
+    <div className="ai-undo-buttons">
+      <button type="button" className="secondary-button" onClick={onDismiss} disabled={busy}>Dismiss</button>
+      <button type="button" className="secondary-button" onClick={onUndo} disabled={busy}>Undo</button>
+    </div>
+  </div>
 }
 
 const AI_UNSAVED_NOTE = 'Not saved to your account yet. Your chats are kept in this browser and saving will be retried.'
@@ -1342,7 +1430,7 @@ function AssistantHistory({ conversation }) {
 // page. Only the dock has a heading of its own - the page wears the standard
 // page header - so it arrives as a slot.
 function AssistantChatBody({ conversation, transcriptRef, heading }) {
-  const { turns, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoDeletes } = conversation
+  const { turns, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoChanges, dismissUndo } = conversation
   // The box grows with the message, then scrolls; clearing it after a send shrinks it back.
   const composerRef = useRef(null)
   useLayoutEffect(() => { fitTextarea(composerRef.current) }, [message, historyOpen])
@@ -1383,35 +1471,8 @@ function AssistantChatBody({ conversation, transcriptRef, heading }) {
           </div>
         </div>
       ))}
-      {pendingActions.length > 0 && (
-        <div
-          className={`ai-action-card${pendingActions.some(isDeleteAction) ? ' is-destructive' : ''}`}
-          role="group"
-          aria-label={pendingActions.length === 1 ? 'Proposed workspace action' : 'Proposed workspace actions'}
-        >
-          <div className="ai-action-copy">
-            <span>
-              {pendingActions.some(isDeleteAction) ? <Trash2 size={15} /> : <Sparkles size={15} />}
-              {pendingActions.some(isDeleteAction)
-                ? 'Permanent delete - please confirm'
-                : pendingActions.length === 1 ? 'Proposed action' : `${pendingActions.length} proposed actions`}
-            </span>
-            {pendingActions.length === 1
-              ? <strong>{pendingActions[0].summary}</strong>
-              : <ul className="ai-action-list">{pendingActions.map(entry => <li key={entry.id}>{entry.summary}</li>)}</ul>}
-          </div>
-          <div className="ai-action-buttons">
-            <button type="button" className="secondary-button" onClick={() => resolvePendingActions('cancel')} disabled={busy}>{pendingActions.length === 1 ? 'Cancel' : 'Cancel all'}</button>
-            <button type="button" className={`primary-button${pendingActions.some(isDeleteAction) ? ' is-destructive' : ''}`} onClick={() => resolvePendingActions('confirm')} disabled={busy}>{pendingActions.some(isDeleteAction) ? <Trash2 size={15} /> : <Check size={15} />} {pendingActions.some(isDeleteAction) ? (pendingActions.length === 1 ? 'Delete permanently' : 'Delete all permanently') : pendingActions.length === 1 ? 'Confirm' : 'Confirm all'}</button>
-          </div>
-        </div>
-      )}
-      {undoable.length > 0 && !pendingActions.length && (
-        <div className="ai-undo-card" role="status">
-          <span>{undoable.length === 1 ? `Deleted "${undoable[0].title}".` : `Deleted ${undoable.length} tasks.`} They can be put back for 24 hours, without comments or attachments.</span>
-          <button type="button" className="secondary-button" onClick={undoDeletes} disabled={busy}>Undo</button>
-        </div>
-      )}
+      {pendingActions.length > 0 && <PendingActionsCard actions={pendingActions} busy={busy} onDecide={resolvePendingActions} />}
+      {undoable.length > 0 && !pendingActions.length && <UndoCard entries={undoable} busy={busy} onUndo={undoChanges} onDismiss={dismissUndo} />}
       {busy && <div className="ai-chat-row is-assistant"><span className="ai-chat-avatar" aria-hidden="true"><Sparkles size={13} /></span><div className="ai-chat-turn"><span className="ai-chat-sender">Zuri</span><div className="ai-chat-bubble is-thinking" role="status">Thinking...</div></div></div>}
       {documentNote && <div className="ai-chat-doc-note" role="status">{documentNote}</div>}
       {unsaved && <div className="ai-chat-doc-note" aria-live="polite">{AI_UNSAVED_NOTE}</div>}

@@ -6883,6 +6883,16 @@ html[data-theme='dark'] .ai-chat-bubble.is-rich a:hover { color: var(--pencil-br
 .ai-action-list { max-height: 40vh; margin: 0; padding-left: 20px; overflow-y: auto; color: var(--pencil-text); font-size: 13px; line-height: 20px; list-style: disc; }
 .ai-action-list li { margin-bottom: 3px; overflow-wrap: anywhere; }
 .ai-action-list li::marker { color: var(--pencil-text-muted); }
+/* A list that can be accepted in part: the groups scroll together, and the tick
+   boxes take the place of the bullets. */
+.ai-action-groups { display: grid; max-height: 40vh; gap: 10px; overflow-y: auto; }
+.ai-action-groups .ai-action-list { max-height: none; padding-left: 0; overflow: visible; list-style: none; }
+.ai-action-groups label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.ai-action-groups input[type='checkbox'] { width: 15px; height: 15px; min-height: 15px; flex: 0 0 15px; margin: 2px 0 0; padding: 0; accent-color: var(--pencil-navy); }
+.ai-action-groups label span { min-width: 0; overflow-wrap: anywhere; }
+.ai-action-group { margin-bottom: 4px; color: var(--pencil-text); font-size: 12px; font-weight: 700; line-height: 19px; }
+.ai-action-groups section > .ai-action-group + .ai-action-list { padding-left: 23px; }
+.ai-undo-buttons { display: flex; flex: 0 0 auto; gap: 6px; }
 .ai-action-buttons { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .ai-action-buttons .secondary-button, .ai-action-buttons .primary-button { width: auto; min-height: 34px; padding: 0 12px; font-size: 11px; }
 .ai-action-card.is-destructive { border-color: var(--pencil-alert-danger-stroke); background: var(--pencil-alert-danger-fill); }

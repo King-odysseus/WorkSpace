@@ -1,5 +1,6 @@
 import userEvent from '@testing-library/user-event'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AssistantFlyout, AssistantPage, FilesWorkspaceView, describeDocument } from './WorkspaceTools.jsx'
 import { expectRequest, mockApi } from '../test/setup-tests.jsx'
@@ -430,9 +431,11 @@ it('confirms a proposed list in one step and accounts for every entry', async ()
         { id: 9, kind: 'task.create', summary: 'Create task "Send the invites"', status: 'pending' },
       ],
     },
-    '/api/workspaces/4/ai/actions/7/': { action: { id: 7, summary: 'Create task "Write the brief"', status: 'executed' } },
-    '/api/workspaces/4/ai/actions/8/': { action: { id: 8, summary: 'Create task "Book the venue"', status: 'executed' } },
-    '/api/workspaces/4/ai/actions/9/': { action: { id: 9, summary: 'Create task "Send the invites"', status: 'executed' } },
+    '/api/workspaces/4/ai/actions/batch/': { results: [
+      { id: 7, ok: true, action: { id: 7, summary: 'Create task "Write the brief"', status: 'executed' } },
+      { id: 8, ok: true, action: { id: 8, summary: 'Create task "Book the venue"', status: 'executed' } },
+      { id: 9, ok: true, action: { id: 9, summary: 'Create task "Send the invites"', status: 'executed' } },
+    ] },
   })
 
   render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} onMinimize={vi.fn()} />)
@@ -449,9 +452,8 @@ it('confirms a proposed list in one step and accounts for every entry', async ()
 
   expect(await screen.findByText(/Done\. 3 actions:/)).toBeInTheDocument()
   expect(screen.getByText(/Write the brief/)).toBeInTheDocument()
-  expectRequest(fetchMock, '/api/workspaces/4/ai/actions/7/', 'POST')
-  expectRequest(fetchMock, '/api/workspaces/4/ai/actions/8/', 'POST')
-  expectRequest(fetchMock, '/api/workspaces/4/ai/actions/9/', 'POST')
+  const [, decided] = expectRequest(fetchMock, '/api/workspaces/4/ai/actions/batch/', 'POST')
+  expect(JSON.parse(decided.body)).toEqual({ decision: 'confirm', ids: [7, 8, 9] })
 
   await waitFor(() => expect(screen.queryByText('3 proposed actions')).not.toBeInTheDocument())
   expect(window.localStorage.getItem('workspace-ai-action:4')).toBeNull()
@@ -470,8 +472,10 @@ it('keeps the entries that failed out of the cleared list and reports them', asy
         { id: 8, kind: 'task.create', summary: 'Create task "Rejected one"', status: 'pending' },
       ],
     },
-    '/api/workspaces/4/ai/actions/7/': { action: { id: 7, summary: 'Create task "Keep this one"', status: 'executed' } },
-    '/api/workspaces/4/ai/actions/8/': { status: 403, body: { error: 'You do not have permission to create tasks.' } },
+    '/api/workspaces/4/ai/actions/batch/': { results: [
+      { id: 7, ok: true, action: { id: 7, summary: 'Create task "Keep this one"', status: 'executed' } },
+      { id: 8, ok: false, error: 'You do not have permission to create tasks.' },
+    ] },
   })
 
   render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} onMinimize={vi.fn()} />)
@@ -926,4 +930,56 @@ it('asks the app to reload once a change is confirmed', async () => {
 
   await waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
   window.removeEventListener('workspace:data-changed', changed)
+})
+
+const grouped = [
+  { id: 1, kind: 'task.update', summary: 'Update task "One" (assignee: Greg)', status: 'pending', group: 'Greg' },
+  { id: 2, kind: 'task.update', summary: 'Update task "Two" (assignee: Greg)', status: 'pending', group: 'Greg' },
+  { id: 3, kind: 'task.update', summary: 'Update task "Three" (assignee: Dana)', status: 'pending', group: 'Dana' },
+]
+
+async function proposeToZuri(routes) {
+  const fetchMock = mockApi({ ...settingsOnly, '/api/workspaces/4/ai/chat/': { answer: 'Ready.', pending_actions: grouped }, ...routes })
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+  const input = await screen.findByLabelText('Message to Zuri')
+  fireEvent.change(input, { target: { value: 'Assign them' } })
+  fireEvent.submit(input.closest('form'))
+  await screen.findByText('3 proposed actions')
+  return fetchMock
+}
+
+it('confirms only what is ticked and keeps the rest waiting', async () => {
+  const fetchMock = await proposeToZuri({
+    '/api/workspaces/4/ai/actions/3/': { action: { id: 3, kind: 'task.update', summary: grouped[2].summary, status: 'executed', result: { undo: {} } } },
+  })
+
+  // Unticking a person takes all of their changes out.
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Greg (2)' }))
+  fireEvent.click(screen.getByRole('button', { name: /Confirm 1 selected/ }))
+
+  expect(await screen.findByText(/Done\. Update task "Three"/)).toBeInTheDocument()
+  expectRequest(fetchMock, '/api/workspaces/4/ai/actions/3/', 'POST')
+  expect(screen.getByText('2 proposed actions')).toBeInTheDocument()
+})
+
+it('cannot confirm an empty selection', async () => {
+  await proposeToZuri({})
+  for (const name of ['Greg (2)', 'Dana (1)']) fireEvent.click(screen.getByRole('checkbox', { name }))
+
+  expect(screen.getByRole('button', { name: /Confirm 0 selected/ })).toBeDisabled()
+})
+
+it('offers to undo confirmed edits, and still does after the window is reopened', async () => {
+  const done = grouped.map(entry => ({ id: entry.id, ok: true, action: { ...entry, status: 'executed', result: { undo: {} } } }))
+  const fetchMock = await proposeToZuri({ '/api/workspaces/4/ai/actions/batch/': { results: done } })
+  fireEvent.click(screen.getByRole('button', { name: /Confirm all/ }))
+  expect(await screen.findByText('3 changes applied. You can undo them for 24 hours.')).toBeInTheDocument()
+
+  cleanup()
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+
+  expect(await screen.findByText(/Undone\. 3 changes:/)).toBeInTheDocument()
+  expect(fetchMock.mock.calls.some(([, init = {}]) => String(init.body || '').includes('"decision":"undo"'))).toBe(true)
+  expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
 })
