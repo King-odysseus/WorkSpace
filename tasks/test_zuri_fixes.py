@@ -1,8 +1,10 @@
 """Zuri's privacy filter, saved chats, renames and feedback on earlier proposals."""
 
+import io
 import json
 from datetime import timedelta
 from unittest import mock
+from urllib.error import HTTPError
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -336,4 +338,75 @@ class ZuriVisibleResultTests(_ZuriCase):
         after = self.domains()
         self.assertNotEqual(before['buckets'], after['buckets'])
         self.assertNotEqual(before['tasks'], after['tasks'])
+
+
+class ZuriStructuredReplyTests(_ZuriCase):
+    def send(self, provider, responses):
+        """Run one chat against `responses`, returning the reply and every request body."""
+        setting = _setting(self.workspace.id)
+        setting.ai_default_provider = provider
+        setting.ai_enabled_providers = [provider]
+        setting.save()
+        sent = []
+        queue = list(responses)
+
+        class _Response:
+            def __init__(self, body):
+                self.body = body
+
+            def read(self):
+                return json.dumps(self.body).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(request, timeout=None):
+            sent.append(json.loads(request.data.decode()))
+            item = queue.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return _Response(item)
+
+        keys = {'OPENAI_API_KEY': 'sk-test', 'DEEPSEEK_API_KEY': 'sk-test', 'ANTHROPIC_API_KEY': 'sk-test'}
+        with mock.patch('tasks.workspace_tools.urlrequest.urlopen', fake_urlopen), mock.patch.dict('os.environ', keys):
+            response = self.client.post(
+                reverse('workspace-ai-chat', args=[self.workspace.id]),
+                data=json.dumps({'message': 'Add a task.'}), content_type='application/json',
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json(), sent
+
+    def openai_body(self, content):
+        return {'choices': [{'message': {'content': content}}]}
+
+    def test_openai_compatible_providers_are_held_to_json(self):
+        _, sent = self.send('deepseek', [self.openai_body('{"answer": "Hi", "actions": null}')])
+        self.assertEqual(sent[0]['response_format'], {'type': 'json_object'})
+
+    def test_a_model_without_json_mode_is_asked_without_it(self):
+        refused = HTTPError('u', 400, 'Bad', {}, io.BytesIO(b'{"error": "response_format is not supported by this model"}'))
+        reply, sent = self.send('openai', [refused, self.openai_body('{"answer": "Hi", "actions": null}')])
+        self.assertEqual(reply['answer'], 'Hi')
+        self.assertNotIn('response_format', sent[1])
+
+    def test_an_empty_structured_reply_is_asked_again_in_prose(self):
+        reply, sent = self.send('deepseek', [self.openai_body(''), self.openai_body('Plain answer.')])
+        self.assertEqual(reply['answer'], 'Plain answer.')
+        self.assertNotIn('response_format', sent[1])
+
+    def test_claude_must_reply_through_the_tool_and_its_changes_arrive(self):
+        body = {'content': [{'type': 'tool_use', 'name': 'reply', 'input': {
+            'answer': 'Ready.', 'actions': [{'kind': 'task.create', 'arguments': {'title': 'Review'}}],
+        }}]}
+        reply, sent = self.send('claude', [body])
+        self.assertEqual(sent[0]['tool_choice'], {'type': 'tool', 'name': 'reply'})
+        self.assertEqual(reply['answer'], 'Ready.')
+        self.assertEqual([item['summary'] for item in reply['pending_actions']], ['Create task "Review"'])
+
+    def test_a_claude_reply_in_text_is_still_read(self):
+        reply, _ = self.send('claude', [{'content': [{'type': 'text', 'text': 'Just words.'}]}])
+        self.assertEqual(reply['answer'], 'Just words.')
 

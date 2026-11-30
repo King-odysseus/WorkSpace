@@ -407,6 +407,47 @@ def _extract_snippet_from_line(line):
 AI_HISTORY_MAX_TURNS = 20
 AI_HISTORY_MAX_CHARS = 24000
 
+# The shape of a reply, enforced by the provider rather than only asked for in
+# the prompt. Zuri typing the object out by hand is how a reply could describe
+# changes and carry none of them. Claude takes a schema as a tool it must call;
+# the others take a JSON mode. "answer" comes first so it can be shown early.
+CLAUDE_REPLY_TOOL = {
+    'name': 'reply',
+    'description': 'Give your reply to the user, with any workspace changes you propose.',
+    'input_schema': {
+        'type': 'object',
+        'properties': {
+            'answer': {'type': 'string'},
+            'actions': {
+                'type': ['array', 'null'],
+                'items': {
+                    'type': 'object',
+                    'properties': {'kind': {'type': 'string'}, 'arguments': {'type': 'object'}},
+                    'required': ['kind', 'arguments'],
+                },
+            },
+            'struggles': {'type': 'array', 'items': {'type': 'string'}},
+        },
+        'required': ['answer', 'actions'],
+    },
+}
+# Wording a provider uses when its model cannot do that.
+STRUCTURED_REFUSAL_MARKERS = ('response_format', 'json_object', 'json mode', 'tool_choice', 'tool use', 'tools')
+
+
+def _read_reply(provider, body):
+    """The text of a provider's reply, as the JSON object Zuri was asked for."""
+    if provider != 'claude':
+        return str(((body.get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
+    blocks = [block for block in body.get('content') or [] if isinstance(block, dict)]
+    for block in blocks:
+        reply = block.get('input')
+        # An empty input is a call cut off before it said anything.
+        if block.get('type') == 'tool_use' and isinstance(reply, dict) and (reply.get('answer') or reply.get('actions')):
+            return json.dumps(reply)
+    return ''.join(str(block.get('text') or '') for block in blocks).strip()
+
+
 # How long one answer may run. 5,000 tokens is about 3,300-3,700 words, which
 # clears the 2,500 words an answer is expected to be able to reach with room for
 # the lists and tables that cost more tokens per word than prose does. It only
@@ -619,13 +660,19 @@ def workspace_ai_chat(request, workspace_id):
     # off. A model that does not know the field refuses it with a 400, which turns
     # it off for the rest of the request rather than losing the turn.
     thinking_supported = {'deepseek': True}
+    structured_supported = {provider: True}
 
-    def send(turn, with_cap=True, timeout=45, follow_up=()):
+    def send(turn, with_cap=True, timeout=45, follow_up=(), structured=True):
         turns = history + [turn, *follow_up]
+        structured = structured and structured_supported[provider]
         if provider == 'claude':
             # This API requires max_tokens, so the cap fallback below is never
             # offered to this branch.
-            body = json.dumps({'model': model, 'max_tokens': AI_MAX_RESPONSE_TOKENS, 'system': system_prompt, 'messages': turns}).encode()
+            payload_body = {'model': model, 'max_tokens': AI_MAX_RESPONSE_TOKENS, 'system': system_prompt, 'messages': turns}
+            if structured:
+                payload_body['tools'] = [CLAUDE_REPLY_TOOL]
+                payload_body['tool_choice'] = {'type': 'tool', 'name': CLAUDE_REPLY_TOOL['name']}
+            body = json.dumps(payload_body).encode()
             req = urlrequest.Request(endpoint, data=body, headers={'x-api-key': api_key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}, method='POST')
         else:
             payload_body = {'model': model, 'messages': [{'role': 'system', 'content': system_prompt}] + turns, 'temperature': 0.3}
@@ -633,6 +680,8 @@ def workspace_ai_chat(request, workspace_id):
                 payload_body['max_tokens'] = AI_MAX_RESPONSE_TOKENS
             if thinking_supported.get(provider):
                 payload_body['thinking'] = {'type': 'disabled'}
+            if structured:
+                payload_body['response_format'] = {'type': 'json_object'}
             body = json.dumps(payload_body).encode()
             req = urlrequest.Request(endpoint, data=body, headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}, method='POST')
         try:
@@ -642,7 +691,13 @@ def workspace_ai_chat(request, workspace_id):
             if exc.code == 400 and thinking_supported.get(provider) and 'thinking' in _error_body(exc).lower():
                 logger.info('Provider %s does not accept the thinking switch; retrying without it.', provider)
                 thinking_supported[provider] = False
-                return send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up)
+                return send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up, structured=structured)
+            if exc.code == 400 and structured:
+                complaint = _error_body(exc).lower()
+                if any(marker in complaint for marker in STRUCTURED_REFUSAL_MARKERS):
+                    logger.info('Provider %s does not accept a structured reply; retrying without it.', provider)
+                    structured_supported[provider] = False
+                    return send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up)
             raise
 
     def send_or_drop_cap(turn):
@@ -690,12 +745,7 @@ def workspace_ai_chat(request, workspace_id):
                 'reason': 'That model could not read the image, so Zuri answered without it.',
             }
             result = send_or_drop_cap(_user_turn(message, provider))
-        def read_answer(body):
-            if provider == 'claude':
-                return str((body.get('content') or [{}])[0].get('text') or '').strip()
-            return str(((body.get('choices') or [{}])[0].get('message') or {}).get('content') or '').strip()
-
-        answer = read_answer(result)
+        answer = _read_reply(provider, result)
         if not answer:
             # A model can return a successful call with no text - a reasoning model
             # that spends its whole token allowance thinking, or a refusal that
@@ -707,8 +757,10 @@ def workspace_ai_chat(request, workspace_id):
                 provider, choice.get('finish_reason'), result.get('stop_reason'), result.get('usage'),
             )
             try:
-                result = send(_user_turn(message, provider, document_image), with_cap=False, timeout=90)
-                answer = read_answer(result)
+                # Some models answer a structured request with nothing at all,
+                # so the second try asks in the prompt alone.
+                result = send(_user_turn(message, provider, document_image), with_cap=False, timeout=90, structured=False)
+                answer = _read_reply(provider, result)
             except (HTTPError, URLError, TimeoutError):
                 # The first call worked, so a failed second try is reported as the
                 # empty reply it is, not as the service being down.
@@ -720,7 +772,7 @@ def workspace_ai_chat(request, workspace_id):
             follow_up = ({'role': 'assistant', 'content': answer}, {'role': 'user', 'content': MISSING_ACTIONS_NUDGE})
             try:
                 retried = send(_user_turn(message, provider, document_image), follow_up=follow_up)
-                second = parse_provider_response(read_answer(retried), privacy)
+                second = parse_provider_response(_read_reply(provider, retried), privacy)
             except (HTTPError, URLError, TimeoutError, ValueError):
                 logger.warning('The second request for actions failed.', exc_info=True)
                 second = None
