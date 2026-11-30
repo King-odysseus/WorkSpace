@@ -514,3 +514,44 @@ class ZuriBatchAndUndoTests(_ZuriCase):
         self.assertEqual({item['ok'] for item in self.batch('confirm', ids)}, {False})
         self.assertEqual(self.owners_of_tasks(), [None, None, None])
 
+
+class ZuriMemberNotesTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.member = User.objects.create_user(username='note-member@example.com', email='note-member@example.com', password='secure-pass-123', first_name='Dana', last_name='Cole')
+        Membership.objects.create(workspace=self.workspace, user=self.member, role='member')
+        # The settings endpoint refuses to keep a provider enabled without a key.
+        keys = mock.patch.dict('os.environ', {'OPENAI_API_KEY': 'sk-test-key'})
+        keys.start()
+        self.addCleanup(keys.stop)
+
+    def save(self, notes):
+        return self.client.patch(
+            reverse('workspace-ai-settings', args=[self.workspace.id]),
+            data=json.dumps({'ai_member_notes': notes}), content_type='application/json',
+        )
+
+    def test_the_owner_saves_notes_and_zuri_reads_them_without_names(self):
+        saved = self.save({str(self.member.id): '  Dana runs   publicity, call 0712345678 ', '999999': 'nobody', str(self.owner.id): ''})
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(list(saved.json()['settings']['ai_member_notes']), [str(self.member.id)])
+        _, body = self.chat({'message': 'Who should take the posts?'})
+        [note] = [member['handles'] for member in self.snapshot(body)['members'] if 'handles' in member]
+        self.assertNotIn('Dana', note)
+        self.assertIn('runs publicity, call [PHONE_1]', note)
+
+    def test_a_member_can_neither_read_nor_change_the_notes(self):
+        self.save({str(self.member.id): 'Publicity'})
+        self.client.force_login(self.member)
+        seen = self.client.get(reverse('workspace-ai-settings', args=[self.workspace.id])).json()['settings']
+        self.assertNotIn('ai_member_notes', seen)
+        self.assertEqual(self.save({str(self.member.id): 'Everything'}).status_code, 403)
+
+    def test_an_overlong_note_is_refused(self):
+        self.assertEqual(self.save({str(self.member.id): 'x' * 201}).status_code, 400)
+
+    def test_saving_other_settings_keeps_the_notes(self):
+        self.save({str(self.member.id): 'Publicity'})
+        self.client.patch(reverse('workspace-ai-settings', args=[self.workspace.id]), data=json.dumps({'ai_daily_limit': 5}), content_type='application/json')
+        self.assertEqual(_setting(self.workspace.id).ai_member_notes, {str(self.member.id): 'Publicity'})
+

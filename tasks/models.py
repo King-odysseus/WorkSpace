@@ -1513,6 +1513,8 @@ class WorkspaceSetting(models.Model):
     # Empty means no policy. It is also what an unset day is assumed to be.
     office_days = models.JSONField(default=list, blank=True)
     ai_struggles = models.JSONField(default=list, blank=True)
+    # What each person handles, keyed by user id, for Zuri to allocate work by.
+    ai_member_notes = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def as_dict(self):

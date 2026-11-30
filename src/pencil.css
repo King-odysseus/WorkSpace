@@ -6931,6 +6931,10 @@ html[data-theme='dark'] .ai-chat-bubble.is-rich a:hover { color: var(--pencil-br
 .ai-history-search { min-width: 0; min-height: 34px; padding: 0 10px; border: 1px solid var(--pencil-border); border-radius: 8px; background: var(--pencil-surface); color: var(--pencil-text); font-size: 12px; }
 .ai-settings-usage { display: grid; gap: 12px; padding-top: 20px; border-top: 1px solid var(--pencil-border); }
 .ai-usage-limit { display: grid; gap: 6px; max-width: 320px; color: var(--pencil-text-secondary); font-size: 12px; }
+.ai-member-note { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); align-items: center; gap: 10px; color: var(--pencil-text); font-size: 13px; font-weight: 600; }
+.ai-member-note span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-member-note input { min-width: 0; min-height: 38px; padding: 0 10px; border: 1px solid var(--pencil-border); border-radius: 8px; background: var(--pencil-surface); color: var(--pencil-text); font-size: 13px; font-weight: 400; }
+@media (max-width: 560px) { .ai-member-note { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .ai-usage-limit input { min-height: 38px; padding: 0 10px; border: 1px solid var(--pencil-border); border-radius: 8px; background: var(--pencil-surface); color: var(--pencil-text); font-size: 13px; }
 .ai-usage-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .ai-usage-table th, .ai-usage-table td { padding: 8px 10px; border-bottom: 1px solid var(--pencil-border); text-align: left; }

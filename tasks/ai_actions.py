@@ -8,7 +8,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 
 from .board_access import is_board_member, visible_buckets, visible_projects, visible_tasks, visible_workstreams
-from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceDocument
+from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceDocument, WorkspaceSetting
 from .memo_views import memo_list
 from .article_views import article_list
 from .views import lookup_value_detail, plan_bucket_detail, task_detail, task_list, project_detail, project_list
@@ -534,7 +534,7 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         'today_weekday': today.strftime('%A'),
         'task_count': _seen_tasks(workspace_id, actor).exclude(state='archived').count(),
         'project_count': _seen_projects(workspace_id, actor).count(),
-        'members': registry.members,
+        'members': _members_with_notes(workspace_id, actor, registry),
         'tasks': task_rows,
         'projects': project_rows,
         'workstreams': workstream_rows,
@@ -561,6 +561,18 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         'actor_is_owner': actor_is_owner,
         'recent_proposals': _recent_proposals(workspace_id, actor, registry),
     }
+
+
+def _members_with_notes(workspace_id, actor, registry):
+    """The roster, with what each person handles for those who allocate work."""
+    leads = Membership.objects.filter(workspace_id=workspace_id, user=actor, role__in=['owner', 'manager']).exists()
+    setting = WorkspaceSetting.objects.filter(workspace_id=workspace_id).first() if leads else None
+    notes = (setting.ai_member_notes if setting else None) or {}
+    members = []
+    for member in registry.members:
+        note = notes.get(str(registry.placeholder_to_user_id.get(member['ref'])))
+        members.append({**member, 'handles': registry.mask(note)} if note else member)
+    return members
 
 
 def _recent_proposals(workspace_id, actor, registry):
@@ -637,6 +649,7 @@ def action_instructions(snapshot):
         'Never delete anything the user did not clearly ask to delete.\n\n'
         'As a co-business partner, you always propose changes and never implement them yourself. '
         'Every suggested workspace change must use the existing pending action format shown above. '
+        'A member\'s "handles" says what they are responsible for. Suggest who should take work by that first, then by capacity and current load; where it is missing, say you are judging from their current tasks. '
         'When advising, use the workspace location and team capacity together with recent task history and remembered struggles to suggest improvements. '
         'Use recent_struggles from the workspace snapshot when advising, so past struggles shape later answers. '
         'The "actions" array is how you ask the owner to approve or reject: the app shows each entry on a card with a Confirm button, and nothing changes until it is pressed. Never claim an action has already happened. '

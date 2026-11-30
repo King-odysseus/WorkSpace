@@ -1709,6 +1709,8 @@ export function AISettingsPanel({ workspaceId, members = [], canManageMembers })
     ? settings.ai_user_ids.filter(value => value !== id)
     : [...settings.ai_user_ids, id] })
 
+  const updateMemberNote = (id, note) => updateSettings({ ai_member_notes: { ...settings.ai_member_notes, [id]: note } })
+
   const providerPayload = provider => {
     const config = providerConfig[provider] || {}
     return {
@@ -2157,6 +2159,22 @@ export function AISettingsPanel({ workspaceId, members = [], canManageMembers })
         }) : <p className="ai-members-empty">No workspace members are available.</p>}
       </div>
     </section>
+
+    {settings.ai_member_notes && <section className="ai-settings-members" aria-labelledby="ai-notes-heading">
+      <div className="ai-settings-members-heading">
+        <h3 id="ai-notes-heading">What each person handles</h3>
+        <p>A few words for each person, such as "publicity and content". Zuri uses them to suggest who should take work. They are sent to the AI provider with names hidden.</p>
+      </div>
+      <div className="ai-member-list">
+        {members.map(member => {
+          const name = [member.first_name, member.last_name].filter(Boolean).join(' ') || member.email
+          return <label className="ai-member-note" key={member.id}>
+            <span>{name}</span>
+            <input type="text" maxLength={200} value={settings.ai_member_notes[member.id] || ''} onChange={event => updateMemberNote(member.id, event.target.value)} placeholder="What they are responsible for" aria-label={`What ${name} handles`} />
+          </label>
+        })}
+      </div>
+    </section>}
 
     {saveError && <Alert
       className="ai-settings-state-alert"

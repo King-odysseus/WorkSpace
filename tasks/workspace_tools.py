@@ -177,7 +177,7 @@ def workspace_ai_settings(request, workspace_id):
     can_manage_access = membership.has_permission('manage_ai_access')
     can_manage_providers = membership.has_permission('manage_ai_providers')
     if request.method == 'GET':
-        return JsonResponse({'settings': setting.as_dict(), 'can_manage': can_manage_access or can_manage_providers, 'providers': providers, 'provider_config': provider_config})
+        return JsonResponse({'settings': _ai_settings_view(setting, can_manage_access), 'can_manage': can_manage_access or can_manage_providers, 'providers': providers, 'provider_config': provider_config})
     if not can_manage_access and not can_manage_providers:
         return JsonResponse({'error': 'You do not have permission to manage Zuri settings.'}, status=403)
     try:
@@ -210,6 +210,21 @@ def workspace_ai_settings(request, workspace_id):
             return JsonResponse({'error': 'The daily limit must be between 0 and 10,000 messages.'}, status=400)
         if new_daily_limit != setting.ai_daily_limit and not can_manage_access:
             return JsonResponse({'error': 'You do not have permission to manage Zuri member access.'}, status=403)
+    new_member_notes = setting.ai_member_notes or {}
+    if 'ai_member_notes' in payload:
+        if not can_manage_access:
+            return JsonResponse({'error': 'You do not have permission to manage Zuri member access.'}, status=403)
+        submitted_notes = payload['ai_member_notes']
+        if not isinstance(submitted_notes, dict):
+            return JsonResponse({'error': 'Member notes must be an object.'}, status=400)
+        new_member_notes = {}
+        for key, value in submitted_notes.items():
+            note = ' '.join(str(value or '').split())
+            if not str(key).isdigit() or int(key) not in member_ids or not note:
+                continue
+            if len(note) > AI_MEMBER_NOTE_MAX_CHARS:
+                return JsonResponse({'error': f'Keep each note under {AI_MEMBER_NOTE_MAX_CHARS} characters.'}, status=400)
+            new_member_notes[str(int(key))] = note
     new_ai_enabled = bool(payload.get('ai_enabled', setting.ai_enabled))
     new_ai_user_ids = selected if 'ai_user_ids' in payload else setting.ai_user_ids
 
@@ -264,10 +279,22 @@ def workspace_ai_settings(request, workspace_id):
     setting.ai_default_provider = new_ai_default_provider
     setting.ai_provider_config = stored_config
     setting.ai_enabled_providers = new_ai_enabled_providers
-    setting.save(update_fields=['ai_enabled', 'ai_user_ids', 'ai_daily_limit', 'ai_model', 'ai_default_provider', 'ai_enabled_providers', 'ai_provider_config', 'updated_at'])
+    setting.ai_member_notes = new_member_notes
+    setting.save(update_fields=['ai_enabled', 'ai_user_ids', 'ai_daily_limit', 'ai_model', 'ai_default_provider', 'ai_enabled_providers', 'ai_provider_config', 'ai_member_notes', 'updated_at'])
     provider_config = _safe_provider_config(setting)
     providers = {provider: values['has_api_key'] for provider, values in provider_config.items()}
-    return JsonResponse({'settings': setting.as_dict(), 'can_manage': can_manage_access or can_manage_providers, 'providers': providers, 'provider_config': provider_config})
+    return JsonResponse({'settings': _ai_settings_view(setting, can_manage_access), 'can_manage': can_manage_access or can_manage_providers, 'providers': providers, 'provider_config': provider_config})
+
+
+AI_MEMBER_NOTE_MAX_CHARS = 200
+
+
+def _ai_settings_view(setting, can_manage_access):
+    """The settings as this reader may see them: notes about people are for whoever manages access."""
+    view = setting.as_dict()
+    if can_manage_access:
+        view['ai_member_notes'] = setting.ai_member_notes or {}
+    return view
 
 
 # The persona is fixed here, not per-provider, so switching between OpenAI/
