@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
-from .models import AiAction, LookupValue, Membership, PlanBucket, Project, Task, Workspace
+from .models import AiAction, AiUsage, LookupValue, Membership, PlanBucket, Project, Task, Workspace
 from .workspace_tools import _setting
 
 
@@ -26,12 +26,16 @@ class _ZuriCase(TestCase):
         setting.save()
         self.client.force_login(self.owner)
 
-    def chat(self, payload, answer='ok'):
+    def chat(self, payload, answer='ok', then=()):
+        """Post to Zuri; the provider gives `answer`, then each of `then` in turn."""
         captured = {}
+        answers = [answer, *then]
 
         class _Response:
             def read(self):
-                return json.dumps({'choices': [{'message': {'content': answer}}]}).encode()
+                content = answers[min(captured['calls'], len(answers)) - 1]
+                usage = {'prompt_tokens': 10, 'completion_tokens': 5}
+                return json.dumps({'choices': [{'message': {'content': content}}], 'usage': usage}).encode()
 
             def __enter__(self):
                 return self
@@ -41,6 +45,7 @@ class _ZuriCase(TestCase):
 
         def fake_urlopen(request, timeout=None):
             captured['body'] = json.loads(request.data.decode())
+            captured['calls'] = captured.get('calls', 0) + 1
             return _Response()
 
         with mock.patch('tasks.workspace_tools.urlrequest.urlopen', fake_urlopen):
@@ -49,6 +54,7 @@ class _ZuriCase(TestCase):
                     reverse('workspace-ai-chat', args=[self.workspace.id]),
                     data=json.dumps(payload), content_type='application/json',
                 )
+        self.calls = captured.get('calls', 0)
         return response, captured.get('body')
 
     def propose(self, *actions):
@@ -253,3 +259,37 @@ class ZuriSavedChatTests(_ZuriCase):
         self.send('patch', {'upsert': [self.entry('b', '2026-11-02')]})
         self.assertEqual(self.saved()['folders'], ['Ops'])
         self.assertEqual({chat['folder'] for chat in self.saved()['chats']}, {'Ops', ''})
+
+
+class ZuriConfirmButtonTests(_ZuriCase):
+    PROSE = json.dumps({'answer': 'Proposed: add the task. Press **Confirm** on it.', 'actions': None})
+    ATTACHED = json.dumps({'answer': 'Press Confirm.', 'actions': [{'kind': 'task.create', 'arguments': {'title': 'Review'}}]})
+
+    def test_a_reply_that_forgets_its_actions_is_asked_for_them(self):
+        response, body = self.chat({'message': 'Send the batch.'}, answer=self.PROSE, then=[self.ATTACHED])
+        self.assertEqual(self.calls, 2)
+        self.assertEqual([item['summary'] for item in response.json()['pending_actions']], ['Create task "Review"'])
+        self.assertEqual(response.json()['answer'], 'Press Confirm.')
+        self.assertEqual([turn['role'] for turn in body['messages'][-3:]], ['user', 'assistant', 'user'])
+        usage = AiUsage.objects.get(workspace=self.workspace, user=self.owner)
+        self.assertEqual((usage.messages, usage.prompt_tokens, usage.completion_tokens), (1, 20, 10))
+
+    def test_the_reader_is_told_when_no_changes_ever_arrive(self):
+        response, _ = self.chat({'message': 'Send the batch.'}, answer=self.PROSE)
+        self.assertEqual(self.calls, 2)
+        self.assertEqual(response.json()['pending_actions'], [])
+        self.assertIn('Proposed: add the task.', response.json()['answer'])
+        self.assertIn('no changes were attached', response.json()['answer'])
+
+    def test_an_ordinary_answer_is_not_asked_twice(self):
+        response, _ = self.chat({'message': 'How many tasks?'}, answer='You have none. Can you confirm which board you mean?')
+        self.assertEqual(self.calls, 1)
+        self.assertNotIn('no changes were attached', response.json()['answer'])
+
+    def test_rejected_changes_are_explained_in_the_reply(self):
+        actions = [{'kind': 'task.create', 'arguments': {'title': name, 'bucket': 'Nowhere'}} for name in ('A', 'B')]
+        result = self.propose(*actions)
+        self.assertIn('Not prepared, so not on the Confirm card:', result['answer'])
+        self.assertIn('There is no bucket called "Nowhere"', result['answer'])
+        self.assertIn('(2 changes)', result['answer'])
+

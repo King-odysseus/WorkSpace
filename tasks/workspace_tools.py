@@ -6,6 +6,7 @@ import os
 import base64
 import hashlib
 import logging
+from collections import Counter
 from urllib import request as urlrequest
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -31,6 +32,8 @@ from .sanitize import sanitize_document_content
 from .views import parse_int, require_workspace_member
 from .ai_actions import (
     MAX_ACTION_BATCH,
+    MISSING_ACTIONS_NOTE,
+    MISSING_ACTIONS_NUDGE,
     ActionExecutionError,
     ActionValidationError,
     PrivacyBoundaryError,
@@ -40,6 +43,7 @@ from .ai_actions import (
     create_action_proposal,
     execute_action,
     parse_provider_response,
+    promises_confirmation,
     refused_over_answer_length,
     undo_action,
 )
@@ -276,7 +280,7 @@ AI_SYSTEM_PROMPT = (
     'to be brief - finish it. Be practical and protect confidential information.\n\n'
     'As a co-business partner, you advise based on the workspace location, team capacity, recent task history, '
     'and remembered struggles. You never implement changes yourself - you only propose them and ask the owner to approve or reject. '
-    'When suggesting a change, always say what you propose and why, then ask for approval. '
+    'When suggesting a change, always say what you propose and why, and attach it for approval in the same reply. '
     'Never claim an action has already happened; instead, present it as a proposal for the owner to confirm.'
 )
 # Models that accept a picture in the message. Provider line-ups and model names
@@ -614,8 +618,8 @@ def workspace_ai_chat(request, workspace_id):
     # it off for the rest of the request rather than losing the turn.
     thinking_supported = {'deepseek': True}
 
-    def send(turn, with_cap=True, timeout=45):
-        turns = history + [turn]
+    def send(turn, with_cap=True, timeout=45, follow_up=()):
+        turns = history + [turn, *follow_up]
         if provider == 'claude':
             # This API requires max_tokens, so the cap fallback below is never
             # offered to this branch.
@@ -636,7 +640,7 @@ def workspace_ai_chat(request, workspace_id):
             if exc.code == 400 and thinking_supported.get(provider) and 'thinking' in _error_body(exc).lower():
                 logger.info('Provider %s does not accept the thinking switch; retrying without it.', provider)
                 thinking_supported[provider] = False
-                return send(turn, with_cap=with_cap, timeout=timeout)
+                return send(turn, with_cap=with_cap, timeout=timeout, follow_up=follow_up)
             raise
 
     def send_or_drop_cap(turn):
@@ -708,6 +712,20 @@ def workspace_ai_chat(request, workspace_id):
                 # empty reply it is, not as the service being down.
                 answer = ''
         parsed = parse_provider_response(answer, privacy)
+        retried = None
+        if not parsed['actions'] and promises_confirmation(parsed['answer']):
+            logger.warning('Provider %s pointed at Confirm without attaching actions; asking once more.', provider)
+            follow_up = ({'role': 'assistant', 'content': answer}, {'role': 'user', 'content': MISSING_ACTIONS_NUDGE})
+            try:
+                retried = send(_user_turn(message, provider, document_image), follow_up=follow_up)
+                second = parse_provider_response(read_answer(retried), privacy)
+            except (HTTPError, URLError, TimeoutError, ValueError):
+                logger.warning('The second request for actions failed.', exc_info=True)
+                second = None
+            if second and second['actions']:
+                parsed = second
+            else:
+                parsed['answer'] = f"{parsed['answer']}\n\n{MISSING_ACTIONS_NOTE}"
         pending_actions = []
         rejected = []
         for candidate in parsed['actions']:
@@ -731,7 +749,15 @@ def workspace_ai_chat(request, workspace_id):
                 f"{reply}\n\nOnly the first {MAX_ACTION_BATCH} changes were prepared; "
                 f"{parsed['dropped']} more were left out. Confirm these, then reply \"continue\" for the next batch."
             )
-        _record_usage(workspace_id, request.user, result)
+        if rejected:
+            # Written into the reply as well as the error banner: the banner is
+            # gone on the next visit, and a missing button needs explaining.
+            reasons = '\n'.join(
+                f'- {reason}' + (f' ({count} changes)' if count > 1 else '')
+                for reason, count in Counter(rejected).items()
+            )
+            reply = f'{reply}\n\nNot prepared, so not on the Confirm card:\n{reasons}'
+        _record_usage(workspace_id, request.user, result, retried)
         payload = {
             'answer': reply,
             'pending_actions': [proposal.as_dict() for proposal in pending_actions],
@@ -1343,17 +1369,22 @@ def workspace_ai_library(request, workspace_id):
     })
 
 
-def _record_usage(workspace_id, user, result):
+def _record_usage(workspace_id, user, *results):
     """Count one answered message, with the tokens the provider says it used."""
-    usage = result.get('usage') if isinstance(result, dict) else None
-    usage = usage if isinstance(usage, dict) else {}
+    usages = [
+        result['usage'] for result in results
+        if isinstance(result, dict) and isinstance(result.get('usage'), dict)
+    ]
 
     def tokens(*keys):
-        for key in keys:
-            value = usage.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                return value
-        return 0
+        total = 0
+        for usage in usages:
+            for key in keys:
+                value = usage.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    total += value
+                    break
+        return total
 
     row, _ = AiUsage.objects.get_or_create(workspace_id=workspace_id, user=user, day=timezone.localdate())
     AiUsage.objects.filter(pk=row.pk).update(

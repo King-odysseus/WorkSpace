@@ -53,6 +53,29 @@ SNAPSHOT_STOPWORDS = {
 # writes anything. This is the point where Zuri stops proposing and points there.
 MAX_ACTION_BATCH = 50
 
+# A reply that sends the reader to the Confirm button. The button is drawn only
+# from attached actions, so one of these without any is a dead end.
+CONFIRM_PROMISE_PATTERN = re.compile(
+    r'\b(?:press|click|tap|hit)\b[^.\n]{0,40}?\bconfirm\b'
+    r'|\bconfirm\s+(?:these|them|all)\b'
+    r'|\b(?:for|awaiting)\s+your\s+confirmation\b',
+    re.IGNORECASE,
+)
+# What the provider is asked when it does that.
+MISSING_ACTIONS_NUDGE = (
+    'Your reply pointed me to a Confirm button, but its "actions" were empty, so no button appeared and nothing was prepared. '
+    'Reply again with the same JSON object, putting every change you described in "actions". '
+    'If you are not proposing a change right now, set "actions" to null and do not mention Confirm.'
+)
+MISSING_ACTIONS_NOTE = (
+    'Note: no changes were attached to this reply, so it added nothing to confirm. '
+    'Send "prepare those changes" to try again.'
+)
+
+
+def promises_confirmation(answer):
+    return bool(CONFIRM_PROMISE_PATTERN.search(str(answer or '')))
+
 # Wording a provider uses when it refuses a request over the size of the answer
 # rather than the content of it. The fallback that drops the cap is offered only
 # on these, so a 4xx about something else - an image the model will not take,
@@ -615,7 +638,11 @@ def action_instructions(snapshot):
         'Every suggested workspace change must use the existing pending action format shown above. '
         'When advising, use the workspace location and team capacity together with recent task history and remembered struggles to suggest improvements. '
         'Use recent_struggles from the workspace snapshot when advising, so past struggles shape later answers. '
-        'Always ask the owner to approve or reject each proposal, and never claim an action has already happened. '
+        'The "actions" array is how you ask the owner to approve or reject: the app shows each entry on a card with a Confirm button, and nothing changes until it is pressed. Never claim an action has already happened. '
+        'Include the actions in the same reply that describes them. A reply that describes changes but leaves "actions" empty prepares nothing and shows no button, so never mention Confirm without them and never ask permission before including them. '
+        'When the user agrees to a suggestion ("yes", "go ahead", "try again", "send it"), return its actions now. '
+        'Earlier replies in this conversation appear as plain text; your reply must still be the JSON object. '
+        'If "recent_proposals" has no record of a change you described earlier, it was never attached: say so and attach it now. '
         'When the owner shares a recent struggle, put a short entry in a struggles array. '
         'This is remembered automatically and not a pending action the owner must confirm. '
         f'Workspace snapshot: {json.dumps(snapshot, separators=(",", ":"))}'
