@@ -15,6 +15,7 @@ import Avatar from './Avatar.jsx'
 import FilePreview from './FilePreview.jsx'
 import { ConfirmDialog, WorkspaceViewHeading } from './workspace-ui.jsx'
 import { renderAssistantMarkdown } from '../lib/assistant-markdown.js'
+import { AI_CHANGED_EVENT, AI_CONTEXT_TURNS, AI_FOLDER_LIMIT, AI_FOLDER_NAME_LIMIT, addFolder, appendTurn, deleteChat as deleteStoredChat, fileOpenChat, loadChats, moveChat as moveStoredChat, openChat as openStoredChat, readAssistantState, readPending, removeFolder, saveChats, setChatBusy, setPending, startNewChat } from '../lib/assistant-history.js'
 import { formatDate, formatDateTime, readJsonResponse } from '../lib/workspace-format.js'
 import { FORMULA_ERRORS, columnLabel, evaluateSheet } from '../lib/spreadsheet-formulas.js'
 // The sanitizer moved to its own module so it can be run in a real browser;
@@ -917,129 +918,32 @@ export function FilesWorkspaceView({ workspaceId, currentUserId, notificationDoc
 }
 
 // The flyout unmounts every time it closes, so the transcript is kept in
-// localStorage rather than component state. It is per browser, not synced
-// between devices. AI_HISTORY_TURNS bounds both what is stored and what is
-// sent back as context, matching the server's own cap.
-const AI_HISTORY_TURNS = 20
 const AI_STARTER_PROMPTS = [
   ['What needs my attention?', ListOrdered],
   ['Summarise this week', History],
   ['Draft a task', Plus],
 ]
-const aiHistoryKey = workspaceId => `workspace-ai-chat:${workspaceId}`
-const aiPendingActionKey = workspaceId => `workspace-ai-action:${workspaceId}`
-
-function readAiHistory(workspaceId) {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(aiHistoryKey(workspaceId)) || '[]')
-    if (!Array.isArray(stored)) return []
-    return stored
-      .filter(entry => entry && typeof entry.content === 'string' && ['user', 'assistant'].includes(entry.role))
-      .slice(-AI_HISTORY_TURNS)
-  } catch {
-    // Unparseable or unavailable storage (private mode, quota) must not stop
-    // the assistant from opening - start the conversation fresh instead.
-    return []
-  }
-}
-
-function writeAiHistory(workspaceId, turns) {
-  try {
-    window.localStorage.setItem(aiHistoryKey(workspaceId), JSON.stringify(turns.slice(-AI_HISTORY_TURNS)))
-  } catch {
-    // Storage full or blocked: the in-memory transcript still works for this session.
-  }
-}
-
-function readAiPendingActions(workspaceId) {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(aiPendingActionKey(workspaceId)) || '[]')
-    if (!Array.isArray(stored)) return []
-    return stored.filter(entry => entry && typeof entry.id === 'number' && entry.status === 'pending')
-  } catch {
-    return []
-  }
-}
-
-function writeAiPendingActions(workspaceId, actions) {
-  try {
-    const pending = (actions || []).filter(entry => entry && entry.status === 'pending')
-    if (pending.length) window.localStorage.setItem(aiPendingActionKey(workspaceId), JSON.stringify(pending))
-    else window.localStorage.removeItem(aiPendingActionKey(workspaceId))
-  } catch {
-    // Persistence is optional; the in-memory confirmation still works.
-  }
-}
-
-// Past chats. The conversation on screen keeps the keys above; starting a new
-// one files it here, under a folder if the reader gave it one. Same browser-only
-// storage as the transcript, so it is bounded: a long list of old transcripts
-// must not crowd out the quota the live conversation needs.
-const AI_ARCHIVE_LIMIT = 40
-const AI_FOLDER_LIMIT = 20
-const AI_FOLDER_NAME_LIMIT = 40
-const aiArchiveKey = workspaceId => `workspace-ai-archive:${workspaceId}`
-const aiFoldersKey = workspaceId => `workspace-ai-folders:${workspaceId}`
-const aiCurrentFolderKey = workspaceId => `workspace-ai-folder:${workspaceId}`
-
-function readStored(key, fallback) {
-  try {
-    const raw = window.localStorage.getItem(key)
-    return raw == null ? fallback : JSON.parse(raw)
-  } catch {
-    return fallback
-  }
-}
-
-function writeStored(key, value) {
-  try {
-    if (value == null || (Array.isArray(value) && !value.length) || value === '') window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, JSON.stringify(value))
-  } catch {
-    // Storage full or blocked: the in-memory copy still works for this session.
-  }
-}
-
-function readAiArchive(workspaceId) {
-  const stored = readStored(aiArchiveKey(workspaceId), [])
-  if (!Array.isArray(stored)) return []
-  return stored
-    .filter(chat => chat && typeof chat.id === 'string' && Array.isArray(chat.turns) && chat.turns.length)
-    .map(chat => ({ id: chat.id, title: String(chat.title || 'Untitled chat'), folder: typeof chat.folder === 'string' ? chat.folder : '', updatedAt: chat.updatedAt || '', turns: chat.turns }))
-    .slice(0, AI_ARCHIVE_LIMIT)
-}
-
-function readAiFolders(workspaceId) {
-  const stored = readStored(aiFoldersKey(workspaceId), [])
-  return Array.isArray(stored) ? stored.filter(name => typeof name === 'string' && name.trim()).slice(0, AI_FOLDER_LIMIT) : []
-}
-
-function readAiCurrentFolder(workspaceId) {
-  const folder = readStored(aiCurrentFolderKey(workspaceId), '')
-  return typeof folder === 'string' ? folder : ''
-}
-
-// A chat is named for its first question, since that is what the reader will
-// remember it by.
-function aiChatTitle(turns) {
-  const first = turns.find(turn => turn.role === 'user')?.content || 'Untitled chat'
-  const text = first.replace(/\s+/g, ' ').trim()
-  return text.length > 60 ? `${text.slice(0, 57)}...` : text
-}
-
 // What the reader is told once a confirmation has been answered. One action
 // keeps the single-line wording the transcript has always used; a list is listed,
-// because "Done. 9 actions" alone would not say which nine. Nothing becomes a
-// turn when none of them went through - the error banner already carries why.
+// because "Done. 9 actions" alone would not say which nine. What did not go
+// through is written down too: the error banner is gone by the next message, and
+// the transcript is what both the reader and Zuri look back at.
 function describeDecision(decision, outcomes) {
   const verb = decision === 'confirm' ? 'Done' : 'Cancelled'
   const done = outcomes.filter(outcome => outcome.ok)
-  if (outcomes.length === 1) return done.length ? `${verb}. ${done[0].summary}` : ''
-  if (!done.length) return ''
-  const label = done.length === outcomes.length
-    ? `${done.length} actions`
-    : `${done.length} of ${outcomes.length} actions`
-  return `${verb}. ${label}:\n${done.map(outcome => `- ${outcome.summary}`).join('\n')}`
+  const failed = outcomes.filter(outcome => !outcome.ok)
+  const parts = []
+  if (done.length && outcomes.length === 1) parts.push(`${verb}. ${done[0].summary}`)
+  else if (done.length) {
+    const label = done.length === outcomes.length
+      ? `${done.length} actions`
+      : `${done.length} of ${outcomes.length} actions`
+    parts.push(`${verb}. ${label}:\n${done.map(outcome => `- ${outcome.summary}`).join('\n')}`)
+  }
+  if (failed.length) {
+    parts.push(`Not ${decision === 'confirm' ? 'applied' : 'cancelled'}:\n${failed.map(outcome => `- ${outcome.summary}: ${outcome.message}`).join('\n')}`)
+  }
+  return parts.join('\n\n')
 }
 
 // The formats Zuri can hand to a provider as a picture. Deliberately the same
@@ -1084,66 +988,32 @@ export function describeDocument(info) {
 // confirm and clear behaviour in two places would drift, and both read the same
 // stored transcript, so neither may hold its own copy of it.
 function useAssistantConversation(workspaceId, transcriptRef) {
-  const [provider, setProvider] = useState('openai'); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  const [provider, setProvider] = useState('openai'); const [message, setMessage] = useState(''); const [error, setError] = useState('')
   const [attachment, setAttachment] = useState(null); const [attaching, setAttaching] = useState(false); const [documentNote, setDocumentNote] = useState('')
-  const [turns, setTurns] = useState(() => readAiHistory(workspaceId))
-  const [pendingActions, setPendingActions] = useState(() => readAiPendingActions(workspaceId))
+  const [saved, setSaved] = useState(() => readAssistantState(workspaceId))
+  const { chatId, turns, pending: pendingActions, archive, folders, folder: currentFolder, busy, unsaved } = saved
   const [clearConfirm, setClearConfirm] = useState(null)
-  useEffect(() => { setTurns(readAiHistory(workspaceId)) }, [workspaceId])
-  useEffect(() => { setPendingActions(readAiPendingActions(workspaceId)) }, [workspaceId])
-  const [archive, setArchive] = useState(() => readAiArchive(workspaceId))
-  const [folders, setFolders] = useState(() => readAiFolders(workspaceId))
-  const [currentFolder, setCurrentFolderState] = useState(() => readAiCurrentFolder(workspaceId))
   const [historyOpen, setHistoryOpen] = useState(false)
   // Deleted tasks that can still be put back. In memory only: the window is a day
   // on the server, but the prompt to undo belongs to the moment it happened.
   const [undoable, setUndoable] = useState([])
   useEffect(() => {
-    setArchive(readAiArchive(workspaceId)); setFolders(readAiFolders(workspaceId)); setCurrentFolderState(readAiCurrentFolder(workspaceId)); setHistoryOpen(false)
-  }, [workspaceId])
-  // Saved chats follow the person across devices, so the server holds the copy
-  // that counts. The browser copy is the cache the window opens with and the
-  // fallback when the server cannot be reached. The first time a browser syncs,
-  // its own chats are folded in so nothing saved before this existed is lost;
-  // after that the server wins, which is what lets a delete on one device stick.
-  const syncedKey = `workspace-ai-synced:${workspaceId}`
-  useEffect(() => {
-    let cancelled = false
-    fetch(`/api/workspaces/${workspaceId}/ai/library/`, { credentials: 'include', headers: headers(workspaceId) })
-      .then(response => (response.ok ? response.json() : null))
-      .then(async remote => {
-        if (cancelled || !remote || !Array.isArray(remote.chats)) return
-        const localChats = readAiArchive(workspaceId)
-        const localFolders = readAiFolders(workspaceId)
-        const firstSync = !readStored(syncedKey, false)
-        const remoteIds = new Set(remote.chats.map(chat => chat.id))
-        const chats = firstSync ? [...remote.chats, ...localChats.filter(chat => !remoteIds.has(chat.id))].slice(0, AI_ARCHIVE_LIMIT) : remote.chats
-        const names = firstSync
-          ? [...(remote.folders || []), ...localFolders.filter(name => !(remote.folders || []).some(other => other.toLowerCase() === name.toLowerCase()))].slice(0, AI_FOLDER_LIMIT)
-          : (remote.folders || [])
-        setArchive(chats); setFolders(names)
-        writeStored(aiArchiveKey(workspaceId), chats); writeStored(aiFoldersKey(workspaceId), names)
-        if (firstSync) {
-          writeStored(syncedKey, true)
-          if (chats.length !== remote.chats.length || names.length !== (remote.folders || []).length) pushLibrary(chats, names)
-        }
-      })
-      .catch(() => {})
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId])
-  const pushLibrary = async (chats, names) => {
-    try {
-      await fetch(`/api/workspaces/${workspaceId}/ai/library/`, {
-        method: 'PUT',
-        credentials: 'include',
-        headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ chats, folders: names }),
-      })
-    } catch {
-      // Offline or refused: the browser copy still has it, and the next change pushes again.
+    const refresh = () => setSaved(readAssistantState(workspaceId))
+    const changed = event => { if (event.detail === workspaceId) refresh() }
+    const retry = () => saveChats(workspaceId)
+    window.addEventListener(AI_CHANGED_EVENT, changed)
+    window.addEventListener('storage', refresh)
+    window.addEventListener('online', retry)
+    setHistoryOpen(false)
+    fileOpenChat(workspaceId)
+    refresh()
+    loadChats(workspaceId).then(retry)
+    return () => {
+      window.removeEventListener(AI_CHANGED_EVENT, changed)
+      window.removeEventListener('storage', refresh)
+      window.removeEventListener('online', retry)
     }
-  }
+  }, [workspaceId])
   useLayoutEffect(() => {
     const transcript = transcriptRef.current
     if (!transcript) return
@@ -1193,19 +1063,18 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     if (busy || !asked) return
     // Show the question immediately and clear the box, so the transcript reads
     // like a conversation instead of the answer appearing with no prompt.
-    const history = turns.slice(-AI_HISTORY_TURNS)
+    const history = turns.slice(-AI_CONTEXT_TURNS)
     // The attachment rides on the turn so the transcript can show what was sent
     // with it. Only role and content are replayed to the provider, so the extra
     // key is dropped before it leaves the browser.
-    const withQuestion = [...turns, {
+    const askedIn = chatId
+    appendTurn(workspaceId, askedIn, {
       role: 'user',
       content: asked,
       ...(attachment ? { attachment: { name: attachment.name, url: attachment.url } } : {}),
-    }]
-    setTurns(withQuestion)
-    writeAiHistory(workspaceId, withQuestion)
+    })
     setMessage('')
-    setBusy(true)
+    setChatBusy(workspaceId, askedIn, true)
     setError('')
     setDocumentNote('')
     try {
@@ -1223,19 +1092,18 @@ function useAssistantConversation(workspaceId, transcriptRef) {
       if (moreToCome && attachment) setMessage('continue')
       else setAttachment(null)
       setDocumentNote(describeDocument(result.document))
-      const answered = [...withQuestion, { role: 'assistant', content: result.answer }]
-      setTurns(answered)
-      writeAiHistory(workspaceId, answered)
+      appendTurn(workspaceId, askedIn, { role: 'assistant', content: result.answer })
       if (result.pending_actions?.length) {
-        setPendingActions(result.pending_actions)
-        writeAiPendingActions(workspaceId, result.pending_actions)
+        const replaced = readPending(workspaceId, askedIn).length
+        if (replaced) appendTurn(workspaceId, askedIn, { role: 'assistant', content: `${replaced} earlier proposed ${replaced === 1 ? 'change was' : 'changes were'} not confirmed and ${replaced === 1 ? 'has' : 'have'} been replaced by this new set.` })
+        setPending(workspaceId, askedIn, result.pending_actions)
       }
       if (result.action_error) setError(result.action_error)
     } catch (requestError) {
       // The question stays in the transcript: retyping it to retry would be worse.
       setError(requestError.message)
     } finally {
-      setBusy(false)
+      setChatBusy(workspaceId, askedIn, false)
     }
   }
   // A list is confirmed one entry at a time - each is its own proposal, and the
@@ -1244,11 +1112,12 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   // cannot cost the reader the whole list.
   const resolvePendingActions = async decision => {
     if (!pendingActions.length || busy) return
-    setBusy(true)
+    const askedIn = chatId
+    setChatBusy(workspaceId, askedIn, true)
     setError('')
     const outcomes = []
-    try {
-      for (const entry of pendingActions) {
+    for (const entry of pendingActions) {
+      try {
         const response = await fetch(`/api/workspaces/${workspaceId}/ai/actions/${entry.id}/`, {
           method: 'POST',
           credentials: 'include',
@@ -1270,63 +1139,44 @@ function useAssistantConversation(workspaceId, transcriptRef) {
           resolved: response.ok || (action && action.status !== 'pending'),
           message: response.ok ? '' : (result.error || 'The workspace action could not be completed.'),
         })
+      } catch (requestError) {
+        // The connection is gone, so the rest are not attempted. They stay on
+        // the card, and a retry is idempotent.
+        outcomes.push({ summary: entry.summary, ok: false, resolved: false, message: requestError.message })
+        break
       }
-    } catch (requestError) {
-      // The list stays on screen: whatever ran ran, and a retry is idempotent.
-      setError(requestError.message)
-      setBusy(false)
-      return
     }
     const content = describeDecision(decision, outcomes)
-    if (content) {
-      const answered = [...turns, { role: 'assistant', content }]
-      setTurns(answered)
-      writeAiHistory(workspaceId, answered)
-    }
-    const stillPending = pendingActions.filter((entry, index) => !outcomes[index]?.resolved)
-    setPendingActions(stillPending)
-    writeAiPendingActions(workspaceId, stillPending)
+    if (content) appendTurn(workspaceId, askedIn, { role: 'assistant', content })
+    setPending(workspaceId, askedIn, pendingActions.filter((entry, index) => !outcomes[index]?.resolved))
     // Distinct messages only: twenty entries failing the same way is one thing
     // to say, not twenty copies of it.
     const failures = [...new Set(outcomes.filter(outcome => !outcome.ok).map(outcome => outcome.message).filter(Boolean))]
     if (failures.length) setError(failures.join(' '))
-    setBusy(false)
+    setChatBusy(workspaceId, askedIn, false)
   }
-  // Everything the conversation holds is in localStorage, so clearing it is a
-  // browser-side wipe: the stored transcript, the proposal waiting on an answer,
-  // and anything typed but not yet sent. The unconfirmed proposal is left to
-  // expire server-side rather than cancelled - it can only run on a confirm, and
-  // this button just took away the card that offers one.
+  const resetComposer = () => { setMessage(''); setAttachment(null); setDocumentNote(''); setError('') }
+  // Clearing deletes the open chat. The unconfirmed proposal is left to expire
+  // server-side rather than cancelled - it can only run on a confirm, and this
+  // button just took away the card that offers one.
   const clearConversation = () => {
     if (busy) return
     new Promise(resolve => setClearConfirm({
       title: 'Clear conversation',
-      message: 'This removes the transcript and any proposed action from this browser. It cannot be undone.',
+      message: 'This deletes this chat from your history, along with any proposed action. It cannot be undone.',
       confirmLabel: 'Clear',
       cancelLabel: 'Keep',
       resolve,
     })).then(confirmed => {
       if (!confirmed) return
-      setTurns([])
-      writeAiHistory(workspaceId, [])
-      setPendingActions([])
-      writeAiPendingActions(workspaceId, [])
-      setMessage('')
-      setAttachment(null)
-      setDocumentNote('')
-      setError('')
+      deleteStoredChat(workspaceId, chatId)
+      resetComposer()
     })
-  }
-  // One write for both lists, so a change to one cannot push a stale copy of the other.
-  const persist = (nextArchive, nextFolders) => {
-    const bounded = nextArchive.slice(0, AI_ARCHIVE_LIMIT)
-    setArchive(bounded); setFolders(nextFolders)
-    writeStored(aiArchiveKey(workspaceId), bounded); writeStored(aiFoldersKey(workspaceId), nextFolders)
-    pushLibrary(bounded, nextFolders)
   }
   const undoDeletes = async () => {
     if (!undoable.length || busy) return
-    setBusy(true)
+    const askedIn = chatId
+    setChatBusy(workspaceId, askedIn, true)
     setError('')
     const failed = []
     for (const entry of undoable) {
@@ -1344,87 +1194,63 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     }
     const restored = undoable.length - failed.length
     setUndoable([])
-    if (restored) {
-      const answered = [...turns, { role: 'assistant', content: `Restored ${restored} ${restored === 1 ? 'task' : 'tasks'}. Comments, history and attachments are not restored.` }]
-      setTurns(answered)
-      writeAiHistory(workspaceId, answered)
-    }
+    if (restored) appendTurn(workspaceId, askedIn, { role: 'assistant', content: `Restored ${restored} ${restored === 1 ? 'task' : 'tasks'}. Comments, history and attachments are not restored.` })
     if (failed.length) setError(failed[0].reason || 'A deleted task could not be restored.')
-    setBusy(false)
+    setChatBusy(workspaceId, askedIn, false)
   }
-  const saveArchive = next => persist(next, folders)
-  const saveFolders = next => persist(archive, next)
-  const setCurrentFolder = folder => { setCurrentFolderState(folder); writeStored(aiCurrentFolderKey(workspaceId), folder) }
-  // The chat on screen, filed as a past chat. Empty ones are not worth keeping.
-  const filedCurrent = () => (turns.length
-    ? [{ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, title: aiChatTitle(turns), folder: currentFolder, updatedAt: new Date().toISOString(), turns }]
-    : [])
-  const resetCurrent = (nextTurns, nextFolder) => {
-    setTurns(nextTurns); writeAiHistory(workspaceId, nextTurns)
-    setPendingActions([]); writeAiPendingActions(workspaceId, [])
-    setCurrentFolder(nextFolder)
-    setMessage(''); setAttachment(null); setDocumentNote(''); setError('')
-  }
-  // A new chat keeps the old one: it is filed, not discarded. Any proposal still
-  // waiting is left to expire server-side, as clearing does.
   const newChat = () => {
     if (busy) return
-    saveArchive([...filedCurrent(), ...archive])
-    resetCurrent([], '')
+    startNewChat(workspaceId)
+    resetComposer()
     setHistoryOpen(false)
   }
   const openChat = id => {
     if (busy) return
-    const chat = archive.find(entry => entry.id === id)
-    if (!chat) return
-    saveArchive([...filedCurrent(), ...archive.filter(entry => entry.id !== id)])
-    resetCurrent(chat.turns, chat.folder)
+    if (id !== chatId) {
+      openStoredChat(workspaceId, id)
+      resetComposer()
+    }
     setHistoryOpen(false)
   }
   const deleteChat = id => {
     const chat = archive.find(entry => entry.id === id)
-    if (!chat) return
+    if (!chat || (busy && id === chatId)) return
     new Promise(resolve => setClearConfirm({
       title: 'Delete chat',
-      message: `This removes "${chat.title}" from this browser. It cannot be undone.`,
+      message: `This removes "${chat.title}" from your chat history. It cannot be undone.`,
       confirmLabel: 'Delete',
       cancelLabel: 'Keep',
       resolve,
-    })).then(confirmed => { if (confirmed) saveArchive(archive.filter(entry => entry.id !== id)) })
+    })).then(confirmed => { if (confirmed) deleteStoredChat(workspaceId, id) })
   }
-  const moveChat = (id, folder) => saveArchive(archive.map(entry => (entry.id === id ? { ...entry, folder } : entry)))
+  const moveChat = (id, folder) => moveStoredChat(workspaceId, id, folder)
   const createFolder = name => {
     const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, AI_FOLDER_NAME_LIMIT)
     if (!clean) return ''
     const existing = folders.find(folder => folder.toLowerCase() === clean.toLowerCase())
     if (existing) return existing
     if (folders.length >= AI_FOLDER_LIMIT) { setError(`You can keep up to ${AI_FOLDER_LIMIT} folders.`); return '' }
-    saveFolders([...folders, clean])
+    addFolder(workspaceId, clean)
     return clean
   }
-  // Deleting a folder never deletes a chat: what was in it goes back to Unfiled.
-  const deleteFolder = name => {
-    persist(archive.map(entry => (entry.folder === name ? { ...entry, folder: '' } : entry)), folders.filter(folder => folder !== name))
-    if (currentFolder === name) setCurrentFolder('')
-  }
+  const deleteFolder = name => removeFolder(workspaceId, name)
   return {
     turns, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote,
     attachFile, pasteFile, ask, resolvePendingActions, clearConversation, clearConfirm, setClearConfirm,
     canClear: !busy && (turns.length > 0 || pendingActions.length > 0),
-    archive, folders, currentFolder, setCurrentFolder, historyOpen, setHistoryOpen, undoable, undoDeletes,
+    archive, folders, currentFolder, chatId, unsaved, historyOpen, setHistoryOpen, undoable, undoDeletes,
     newChat, openChat, deleteChat, moveChat, createFolder, deleteFolder,
     canStartNew: !busy && (turns.length > 0 || pendingActions.length > 0),
   }
 }
 
-// The transcript, the action card and the composer, shared by the dock and the
-// page. Only the dock has a heading of its own - the page wears the standard
-// page header - so it arrives as a slot.
-// Past chats, grouped by the folder the reader filed them in. A folder is just a
-// name - a project, a client, a topic - and filing is optional: whatever has no
-// folder sits under Unfiled.
+const AI_UNSAVED_NOTE = 'Not saved to your account yet. Your chats are kept in this browser and saving will be retried.'
+
+// Every chat, the open one included, newest first. A folder is just a name - a
+// project, a client, a topic - and filing is optional: whatever has no folder
+// sits under Unfiled.
 function AssistantHistory({ conversation }) {
-  const { archive, folders, currentFolder, setCurrentFolder, setHistoryOpen, openChat, deleteChat, moveChat, createFolder, deleteFolder, turns, error } = conversation
+  const { archive, folders, currentFolder, chatId, unsaved, setHistoryOpen, openChat, deleteChat, moveChat, createFolder, deleteFolder, error } = conversation
   const [filter, setFilter] = useState('all')
   const [newFolder, setNewFolder] = useState('')
   const [search, setSearch] = useState('')
@@ -1432,57 +1258,58 @@ function AssistantHistory({ conversation }) {
   const visible = archive
     .filter(chat => filter === 'all' || (filter === 'unfiled' ? !chat.folder : chat.folder === filter))
     .filter(chat => !needle || chat.title.toLowerCase().includes(needle) || chat.turns.some(turn => turn.content.toLowerCase().includes(needle)))
-  const addFolder = event => {
+  const addNamedFolder = event => {
     event.preventDefault()
-    const name = createFolder(newFolder)
-    if (name) { setNewFolder(''); setFilter(name) }
+    if (createFolder(newFolder)) setNewFolder('')
   }
-  const folderSelect = (value, onChange, label) => (
-    <select className="ai-history-select" value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
-      <option value="">Unfiled</option>
-      {folders.map(folder => <option key={folder} value={folder}>{folder}</option>)}
-    </select>
-  )
   return <div className="ai-history" aria-label="Chat history">
     <div className="ai-history-top">
       <button type="button" className="secondary-button" onClick={() => setHistoryOpen(false)}><ChevronLeft size={15} /> Back to chat</button>
       <strong>Chat history</strong>
     </div>
     {error && <p className="ai-history-error" role="alert">{error}</p>}
-    {turns.length > 0 && <label className="ai-history-current">
-      <span>This chat's folder</span>
-      {folderSelect(currentFolder, setCurrentFolder, "This chat's folder")}
-    </label>}
-    <input className="ai-history-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search past chats" aria-label="Search past chats" />
-    <div className="ai-history-folders" role="group" aria-label="Folders">
-      {[['all', 'All'], ['unfiled', 'Unfiled'], ...folders.map(folder => [folder, folder])].map(([value, label]) => (
-        <span className="ai-history-chip" key={value}>
-          <button type="button" className={filter === value ? 'is-active' : ''} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
-          {!['all', 'unfiled'].includes(value) && <button type="button" className="ai-history-chip-remove" onClick={() => { deleteFolder(value); if (filter === value) setFilter('all') }} aria-label={`Delete folder ${label}`} title="Delete folder (its chats become Unfiled)"><X size={12} /></button>}
-        </span>
-      ))}
+    {unsaved && <p className="ai-history-unsaved" aria-live="polite">{AI_UNSAVED_NOTE}</p>}
+    <input className="ai-history-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search chats" aria-label="Search past chats" />
+    <div className="ai-history-filing">
+      <div className="ai-history-folders" role="group" aria-label="Folders">
+        {[['all', 'All'], ['unfiled', 'Unfiled'], ...folders.map(folder => [folder, folder])].map(([value, label]) => (
+          <span className="ai-history-chip" key={value}>
+            <button type="button" className={filter === value ? 'is-active' : ''} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
+            {!['all', 'unfiled'].includes(value) && <button type="button" className="ai-history-chip-remove" onClick={() => { deleteFolder(value); if (filter === value) setFilter('all') }} aria-label={`Delete folder ${label}`} title="Delete folder (its chats become Unfiled)"><X size={12} /></button>}
+          </span>
+        ))}
+      </div>
+      <form className="ai-history-new-folder" onSubmit={addNamedFolder}>
+        <input value={newFolder} onChange={event => setNewFolder(event.target.value)} maxLength={40} placeholder="New folder" aria-label="New folder name" />
+        <button type="submit" className="secondary-button" disabled={!newFolder.trim()}><Plus size={14} /> Add folder</button>
+      </form>
     </div>
-    <form className="ai-history-new-folder" onSubmit={addFolder}>
-      <input value={newFolder} onChange={event => setNewFolder(event.target.value)} maxLength={40} placeholder="New folder or project name" aria-label="New folder name" />
-      <button type="submit" className="secondary-button" disabled={!newFolder.trim()}><Plus size={14} /> Add folder</button>
-    </form>
     {visible.length === 0
-      ? <p className="ai-history-empty">{archive.length ? (needle ? 'No chats match that search.' : 'No chats in this folder.') : 'Past chats appear here when you start a new chat.'}</p>
+      ? <p className="ai-history-empty">{archive.length ? (needle ? 'No chats match that search.' : 'No chats in this folder.') : 'Your chats appear here as soon as you send a message.'}</p>
       : <ul className="ai-history-list">
-        {visible.map(chat => <li key={chat.id}>
-          <button type="button" className="ai-history-open" onClick={() => openChat(chat.id)}>
-            <strong>{chat.title}</strong>
-            <small>{chat.updatedAt ? formatDateTime(chat.updatedAt) : ''} · {chat.turns.length} {chat.turns.length === 1 ? 'message' : 'messages'}</small>
-          </button>
-          {folderSelect(chat.folder, folder => moveChat(chat.id, folder), `Folder for ${chat.title}`)}
-          <button type="button" className="ai-history-delete" onClick={() => deleteChat(chat.id)} aria-label={`Delete chat ${chat.title}`} title="Delete chat"><Trash2 size={14} /></button>
-        </li>)}
+        {visible.map(chat => {
+          const isOpen = chat.id === chatId
+          return <li key={chat.id} className={isOpen ? 'is-current' : undefined}>
+            <button type="button" className="ai-history-open" onClick={() => openChat(chat.id)}>
+              <strong>{chat.title}</strong>
+              <small>{isOpen && <span className="ai-history-current-tag">Current</span>}{chat.updatedAt ? `${formatDateTime(chat.updatedAt)} · ` : ''}{chat.turns.length} {chat.turns.length === 1 ? 'message' : 'messages'}</small>
+            </button>
+            <select className="ai-history-select" value={isOpen ? currentFolder : chat.folder} onChange={event => moveChat(chat.id, event.target.value)} aria-label={isOpen ? "This chat's folder" : `Folder for ${chat.title}`}>
+              <option value="">Unfiled</option>
+              {folders.map(folder => <option key={folder} value={folder}>{folder}</option>)}
+            </select>
+            <button type="button" className="ai-history-delete" onClick={() => deleteChat(chat.id)} aria-label={`Delete chat ${chat.title}`} title="Delete chat"><Trash2 size={14} /></button>
+          </li>
+        })}
       </ul>}
   </div>
 }
 
+// The transcript, the action card and the composer, shared by the dock and the
+// page. Only the dock has a heading of its own - the page wears the standard
+// page header - so it arrives as a slot.
 function AssistantChatBody({ conversation, transcriptRef, heading }) {
-  const { turns, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoDeletes } = conversation
+  const { turns, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoDeletes } = conversation
   // The box grows with the message, then scrolls; clearing it after a send shrinks it back.
   const composerRef = useRef(null)
   useLayoutEffect(() => { fitTextarea(composerRef.current) }, [message, historyOpen])
@@ -1553,6 +1380,7 @@ function AssistantChatBody({ conversation, transcriptRef, heading }) {
       )}
       {busy && <div className="ai-chat-row is-assistant"><span className="ai-chat-avatar" aria-hidden="true"><Sparkles size={13} /></span><div className="ai-chat-turn"><span className="ai-chat-sender">Zuri</span><div className="ai-chat-bubble is-thinking" role="status">Thinking...</div></div></div>}
       {documentNote && <div className="ai-chat-doc-note" role="status">{documentNote}</div>}
+      {unsaved && <div className="ai-chat-doc-note" aria-live="polite">{AI_UNSAVED_NOTE}</div>}
       {error && <div role="alert" className="ai-chat-error">{error}</div>}
     </div>
     <form onSubmit={ask} className="ai-chat-composer is-stacked">
@@ -1614,7 +1442,7 @@ export function AssistantFlyout({ workspaceId, onClose, onMinimize, onExpand }) 
           <div className="ai-chat-actions">
             {/* Five actions used to sit in a row; they live in one menu now, and only Close
                 stays on the bar. Every action is still here, with the same names. */}
-            <button type="button" className="ai-chat-action-button" onClick={conversation.newChat} disabled={!conversation.canStartNew} aria-label="New chat" title="New chat - the current one is kept in history"><Plus size={15} /></button>
+            <button type="button" className="ai-chat-action-button" onClick={conversation.newChat} disabled={!conversation.canStartNew} aria-label="New chat" title="New chat - the current one stays in history"><Plus size={15} /></button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button type="button" className="ai-chat-action-button" aria-label="Zuri options" title="Zuri options"><MoreHorizontal size={14} /></button>
@@ -1648,7 +1476,7 @@ export function AssistantPage({ workspaceId }) {
         title="Zuri"
         subtitle="Ask about work in this workspace, or attach a file for Zuri to read."
         actions={<div className="ai-page-actions">
-          <button type="button" className="secondary-button ai-page-icon-button" onClick={conversation.newChat} disabled={!conversation.canStartNew} aria-label="New chat" title="New chat - the current one is kept in history"><Plus size={15} /></button>
+          <button type="button" className="secondary-button ai-page-icon-button" onClick={conversation.newChat} disabled={!conversation.canStartNew} aria-label="New chat" title="New chat - the current one stays in history"><Plus size={15} /></button>
           <button type="button" className="secondary-button ai-page-icon-button" onClick={() => conversation.setHistoryOpen(open => !open)} aria-label="Chat history" aria-pressed={conversation.historyOpen} title="Chat history"><History size={15} /></button>
           <button type="button" className="secondary-button ai-page-icon-button" onClick={conversation.clearConversation} disabled={!conversation.canClear} aria-label="Clear conversation" title="Clear conversation"><Trash2 size={15} /></button>
         </div>}

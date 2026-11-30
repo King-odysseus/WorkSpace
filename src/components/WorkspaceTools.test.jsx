@@ -815,8 +815,8 @@ it('merges this browser\'s chats into the server copy once, then lets the server
   expect(await screen.findByText('Saved on another device')).toBeInTheDocument()
   expect(screen.getByText('Old local chat')).toBeInTheDocument()
   // The merged set is written back, and the browser remembers it has synced.
-  await waitFor(() => expectRequest(fetchMock, '/api/workspaces/4/ai/library/', 'PUT'))
-  expect(window.localStorage.getItem('workspace-ai-synced:4')).toBe('true')
+  await waitFor(() => expectRequest(fetchMock, '/api/workspaces/4/ai/library/', 'PATCH'))
+  expect(window.localStorage.getItem('workspace-ai-synced:4')).toBe('2')
 
   fireEvent.change(screen.getByLabelText('Search past chats'), { target: { value: 'from the server' } })
   expect(screen.getByText('Saved on another device')).toBeInTheDocument()

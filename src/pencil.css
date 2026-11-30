@@ -6889,7 +6889,19 @@ html[data-theme='dark'] .ai-chat-bubble.is-rich a:hover { color: var(--pencil-br
 .ai-history-top .secondary-button { width: auto; min-height: 32px; padding: 0 10px; font-size: 11px; }
 .ai-history-top strong { color: var(--pencil-text); font-size: 13px; }
 .ai-history-error { margin: 0; color: var(--pencil-danger); font-size: 11px; }
-.ai-history-current { display: grid; gap: 4px; color: var(--pencil-text-muted); font-size: 10px; font-weight: 700; text-transform: uppercase; }
+.ai-history-unsaved { margin: 0; color: var(--pencil-text-muted); font-size: 11px; }
+.ai-history-current-tag { display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: 999px; background: var(--pencil-navy); color: #fff; font-weight: 700; line-height: 15px; }
+.ai-history-list li.is-current { border-color: var(--pencil-navy-focus); }
+.ai-history-filing { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+/* On the page the column already sets the margins, so the list lines up with
+   the heading above it. */
+.ai-page .ai-history { padding: 8px 0 24px; }
+.ai-page .ai-history-top { justify-content: flex-start; }
+/* On a phone the title takes a row of its own, above the folder and delete. */
+@media (max-width: 520px) {
+  .ai-history-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ai-history-list li .ai-history-open { grid-column: 1 / -1; }
+}
 .ai-history-select { min-width: 0; max-width: 100%; min-height: 32px; padding: 0 8px; border: 1px solid var(--pencil-border); border-radius: 8px; background: var(--pencil-surface); color: var(--pencil-text); font-size: 11px; }
 .ai-history-folders { display: flex; flex-wrap: wrap; gap: 6px; }
 .ai-history-chip { display: inline-flex; align-items: center; border: 1px solid var(--pencil-border); border-radius: 999px; background: var(--pencil-surface-muted); }
@@ -6921,7 +6933,7 @@ html[data-theme='dark'] .ai-chat-bubble.is-rich a:hover { color: var(--pencil-br
 .board-people-empty, .board-people-hint { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--pencil-text-muted); font-size: 12px; }
 .board-people-add { min-height: 36px; padding: 0 12px; font-size: 12px; }
 .checkin-pagination { grid-column: 1 / -1; }
-.ai-history-new-folder { display: flex; gap: 6px; }
+.ai-history-new-folder { display: flex; flex: 0 1 320px; gap: 6px; }
 .ai-history-new-folder input { min-width: 0; flex: 1 1 auto; min-height: 34px; padding: 0 10px; border: 1px solid var(--pencil-border); border-radius: 8px; background: var(--pencil-surface); color: var(--pencil-text); font-size: 12px; }
 .ai-history-new-folder .secondary-button { width: auto; min-height: 34px; padding: 0 10px; font-size: 11px; }
 .ai-history-empty { margin: 8px 0; color: var(--pencil-text-muted); font-size: 12px; text-align: center; }
