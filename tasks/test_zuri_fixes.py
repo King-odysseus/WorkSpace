@@ -11,9 +11,10 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
+from .ai_actions import PrivacyBoundaryError, PrivacyRegistry, build_workspace_snapshot
+from .ai_context import task_budget
 from .ai_stream import partial_answer, visible_reply
-from .models import AiAction, AiUsage, CalendarEvent, FollowUp, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceNotification
+from .models import AiAction, AiUsage, CalendarEvent, FollowUp, LookupValue, Membership, PersonalPlanner, PersonalTask, PlanBucket, Project, Task, TaskComment, TaskSubtask, Workspace, WorkspaceNotification
 from .web_search import SearchError
 from .workspace_tools import _setting
 
@@ -878,4 +879,117 @@ class ZuriNoCapacityTests(_ZuriCase):
         self.mark()
         response = self.client.patch(f'/api/tasks/{self.task.id}/', data=json.dumps({'assignee_id': self.member.id}), content_type='application/json')
         self.assertEqual(response.status_code, 200, response.content)
+
+
+class ZuriSeesEverythingTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.member = User.objects.create_user(username='see-member@example.com', email='see-member@example.com', password='secure-pass-123', first_name='Dana', last_name='Cole')
+        Membership.objects.create(workspace=self.workspace, user=self.member, role='member')
+        self.board = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='Daily operations', slug='daily-operations')
+        self.task = Task.objects.create(
+            workspace=self.workspace, title='Morning stand-up', workstream_ref=self.board, bucket='Backlog', recurrence='daily',
+            description='Call Dana on 0712345678', status='blocked', blocker_details='Waiting for the room',
+        )
+        self.subtask = TaskSubtask.objects.create(task=self.task, title='Book the room')
+
+    def read(self, **payload):
+        _, body = self.chat({'message': 'Plan my week.', **payload})
+        return self.snapshot(body)
+
+    def planner_item(self, owner, title):
+        planner = PersonalPlanner.objects.create(workspace=self.workspace, owner=owner, name=f'{title} list')
+        return PersonalTask.objects.create(planner=planner, owner=owner, title=title)
+
+    def test_a_task_arrives_with_its_detail_and_hidden_personal_data(self):
+        [row] = self.read()['tasks']
+        self.assertEqual((row['repeats'], row['blocker']), ('daily', 'Waiting for the room'))
+        self.assertEqual(row['subtasks'], [{'id': self.subtask.id, 'title': 'Book the room', 'done': False}])
+        self.assertNotIn('0712345678', row['description'])
+        self.assertNotIn('Dana', row['description'])
+
+    def test_the_calendar_and_open_follow_ups_are_included(self):
+        soon = timezone.now() + timedelta(days=2)
+        CalendarEvent.objects.create(workspace=self.workspace, title='Checkpoint', start_at=soon, end_at=soon + timedelta(hours=1), created_by=self.owner)
+        FollowUp.objects.create(workspace=self.workspace, note='Chase the venue', created_by=self.owner)
+        FollowUp.objects.create(workspace=self.workspace, note='Finished', created_by=self.owner, status='completed')
+        snapshot = self.read()
+        self.assertEqual([event['title'] for event in snapshot['calendar']], ['Checkpoint'])
+        self.assertEqual([item['note'] for item in snapshot['follow_ups']], ['Chase the venue'])
+
+    def test_only_the_readers_own_planner_is_read(self):
+        self.planner_item(self.owner, 'Draft the budget')
+        self.planner_item(self.member, 'See the doctor')
+        snapshot = self.read()
+        self.assertEqual([item['title'] for item in snapshot['my_planner']['items']], ['Draft the budget'])
+        self.assertNotIn('doctor', json.dumps(snapshot))
+
+    def test_open_work_is_kept_when_there_is_too_much_to_send(self):
+        for index in range(5):
+            Task.objects.create(workspace=self.workspace, title=f'Done {index}', status='done', progress_percent=100)
+        registry = PrivacyRegistry(self.workspace.id, self.owner)
+        snapshot = build_workspace_snapshot(self.workspace.id, self.owner, registry, task_chars=500)
+        self.assertEqual(snapshot['tasks'][0]['title'], 'Morning stand-up')
+        self.assertLess(len(snapshot['tasks']), 6)
+        self.assertEqual(snapshot['task_count'], 6)
+
+    def test_a_small_model_is_given_less(self):
+        self.assertLess(task_budget('moonshot-v1-8k'), task_budget('moonshot-v1-32k'))
+        self.assertEqual(task_budget('deepseek-v4-flash'), task_budget('claude-sonnet-5'))
+
+
+class ZuriWiderEditTests(ZuriSeesEverythingTests):
+    def apply(self, action):
+        result = self.propose(action)
+        self.assertEqual(len(result['pending_actions']), 1, result.get('action_error'))
+        response = self.confirm(result['pending_actions'][0]['id'])
+        self.assertEqual(response.status_code, 200, response.content)
+        return result['pending_actions'][0]
+
+    def refused(self, action):
+        result = self.propose(action)
+        self.assertEqual(result['pending_actions'], [])
+        return result['action_error']
+
+    def test_subtasks_are_added_and_ticked(self):
+        self.apply({'kind': 'subtask.create', 'arguments': {'task_id': self.task.id, 'title': 'Send agenda', 'assignee_ref': 'me'}})
+        self.assertEqual(TaskSubtask.objects.get(title='Send agenda').assignee_id, self.owner.id)
+        self.apply({'kind': 'subtask.update', 'arguments': {'subtask_id': self.subtask.id, 'completed': True}})
+        self.assertTrue(TaskSubtask.objects.get(id=self.subtask.id).completed)
+
+    def test_a_routine_is_changed_and_can_be_undone(self):
+        proposal = self.apply({'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'recurrence': 'weekly'}})
+        self.assertEqual(Task.objects.get(id=self.task.id).recurrence, 'weekly')
+        undo = self.client.post(reverse('workspace-ai-action', args=[self.workspace.id, proposal['id']]), data=json.dumps({'decision': 'undo'}), content_type='application/json')
+        self.assertEqual(undo.status_code, 200, undo.content)
+        self.assertEqual(Task.objects.get(id=self.task.id).recurrence, 'daily')
+
+    def test_a_follow_up_is_completed(self):
+        follow_up = FollowUp.objects.create(workspace=self.workspace, note='Chase', created_by=self.owner)
+        self.apply({'kind': 'follow_up.update', 'arguments': {'follow_up_id': follow_up.id, 'status': 'completed'}})
+        self.assertEqual(FollowUp.objects.get(id=follow_up.id).status, 'completed')
+
+    def test_a_bucket_with_open_work_is_not_archived_but_an_empty_one_is(self):
+        busy = PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='Backlog')
+        empty = PlanBucket.objects.create(workspace=self.workspace, workstream=self.board, name='Old')
+        self.assertIn('1 open task', self.refused({'kind': 'bucket.archive', 'arguments': {'bucket_id': busy.id}}))
+        proposal = self.apply({'kind': 'bucket.archive', 'arguments': {'bucket_id': empty.id}})
+        self.assertFalse(PlanBucket.objects.get(id=empty.id).is_active)
+        self.client.post(reverse('workspace-ai-action', args=[self.workspace.id, proposal['id']]), data=json.dumps({'decision': 'undo'}), content_type='application/json')
+        self.assertTrue(PlanBucket.objects.get(id=empty.id).is_active)
+
+    def test_a_workstream_is_archived_once_its_work_is_done(self):
+        self.assertIn('open task', self.refused({'kind': 'workstream.archive', 'arguments': {'workstream_id': self.board.id}}))
+        Task.objects.filter(id=self.task.id).update(status='done')
+        self.apply({'kind': 'workstream.archive', 'arguments': {'workstream_id': self.board.id}})
+        self.assertFalse(LookupValue.objects.get(id=self.board.id).is_active)
+
+    def test_the_readers_planner_is_edited_and_nobody_elses(self):
+        self.apply({'kind': 'planner.create', 'arguments': {'title': 'Review numbers', 'due_date': '2026-12-02'}})
+        item = PersonalTask.objects.get(title='Review numbers')
+        self.assertEqual(item.owner_id, self.owner.id)
+        self.apply({'kind': 'planner.update', 'arguments': {'item_id': item.id, 'done': True}})
+        self.assertTrue(PersonalTask.objects.get(id=item.id).is_done)
+        theirs = self.planner_item(self.member, 'Private')
+        self.assertIn('not on your planner', self.refused({'kind': 'planner.update', 'arguments': {'item_id': theirs.id, 'done': True}}))
 

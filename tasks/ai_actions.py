@@ -5,16 +5,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.db.models import Q
+from django.db.models import Case, IntegerField, Q, Value, When
 from django.test import RequestFactory
 from django.utils import timezone
 from django.utils.text import slugify
 
-from .board_access import is_board_member, visible_buckets, visible_projects, visible_tasks, visible_workstreams
-from .models import AiAction, CalendarEvent, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, UserProfile, Workspace, WorkspaceDocument, WorkspaceSetting
+from .board_access import is_board_member, task_board_member, visible_buckets, visible_projects, visible_tasks, visible_workstreams
+from .ai_context import TASK_CHARS, calendar_rows, follow_up_rows, own_planner, task_detail_fields
+from .models import AiAction, CalendarEvent, FollowUp, LookupValue, Membership, PersonalTask, PlanBucket, Project, Task, TaskComment, TaskSubtask, UserProfile, Workspace, WorkspaceDocument, WorkspaceSetting
+from .personal_views import personal_task_detail, personal_task_list
 from .memo_views import memo_list
 from .article_views import article_list
-from .views import calendar_event_list, follow_up_list, lookup_value_detail, lookup_value_list, plan_bucket_detail, plan_bucket_list, task_comment_list, task_detail, task_list, project_detail, project_list
+from .views import follow_up_detail, task_subtask_detail, task_subtask_list, tasks_in_bucket_scope, calendar_event_list, follow_up_list, lookup_value_detail, lookup_value_list, plan_bucket_detail, plan_bucket_list, task_comment_list, task_detail, task_list, project_detail, project_list
 
 
 # How long a proposal waits for Confirm. People check the board before they
@@ -29,17 +31,22 @@ MAX_TASK_ASSIGNEES = 10
 # Creating a board or bucket has to come before anything that is put in it.
 CREATES_A_PLACE = {'workstream.create', 'bucket.create'}
 # These carry their own permission rules and need none of the task checks.
-SELF_CONTAINED_KINDS = CREATES_A_PLACE | {'task.comment', 'event.create', 'follow_up.create'}
+ARCHIVES_A_PLACE = {'bucket.archive', 'workstream.archive'}
+SELF_CONTAINED_KINDS = CREATES_A_PLACE | ARCHIVES_A_PLACE | {
+    'task.comment', 'event.create', 'follow_up.create', 'follow_up.update',
+    'subtask.create', 'subtask.update', 'planner.create', 'planner.update',
+}
+TASK_RECURRENCES = {'none', 'daily', 'weekly', 'monthly'}
+FOLLOW_UP_STATUSES = {'open', 'completed'}
 # How many rows of each kind the snapshot carries. This is a read window, not a
 # ceiling on the workspace: there is no cap on how many tasks a workspace may
 # hold, and the snapshot says so in as many words (see read_window below) because
 # at 80 Zuri read the number as a capacity and told a user with 68 tasks that
-# only 12 more would fit. The window is still bounded - it rides in every
-# request - and a task row is roughly 220 bytes of JSON, so 300 is about 17k
-# tokens per turn against about 5k at 80. Raising it to a thousand would cost
-# 50-70k tokens a turn and does not fit the 8k context of the Kimi default.
-MAX_SNAPSHOT_TASKS = 300
-MAX_SNAPSHOT_PROJECTS = 50
+# only 12 more would fit. Zuri is meant to see the whole of the work, so the row
+# count is high and what bounds a turn is its size in characters, which
+# ai_context.task_budget sets to suit the model.
+MAX_SNAPSHOT_TASKS = 1500
+MAX_SNAPSHOT_PROJECTS = 100
 # Tasks the question itself points at, added to the recent window. The window
 # is the most recently updated tasks, so an older task the user asks about by
 # name would otherwise be invisible to Zuri however plainly they named it.
@@ -110,12 +117,12 @@ def refused_over_answer_length(exc):
 ACTION_FIELDS = {
     'task.create': {
         'title', 'description', 'status', 'priority', 'due_date', 'start_date',
-        'project_id', 'workstream_id', 'assignee_ref', 'assignee_refs', 'bucket', 'labels', 'progress_percent',
+        'project_id', 'workstream_id', 'assignee_ref', 'assignee_refs', 'bucket', 'labels', 'progress_percent', 'recurrence',
     },
     'task.update': {
         'task_id', 'title', 'description', 'status', 'priority', 'due_date',
         'start_date', 'project_id', 'workstream_id', 'assignee_ref', 'assignee_refs', 'bucket', 'labels',
-        'progress_percent', 'blocker_details',
+        'progress_percent', 'blocker_details', 'recurrence',
     },
     'task.delete': {'task_id'},
     'task.archive': {'task_id'},
@@ -129,6 +136,13 @@ ACTION_FIELDS = {
     'task.comment': {'task_id', 'body'},
     'event.create': {'title', 'description', 'start_at', 'end_at', 'event_type'},
     'follow_up.create': {'note', 'due_date', 'task_id', 'assignee_ref'},
+    'follow_up.update': {'follow_up_id', 'status', 'note', 'due_date', 'assignee_ref'},
+    'subtask.create': {'task_id', 'title', 'assignee_ref'},
+    'subtask.update': {'subtask_id', 'title', 'completed'},
+    'bucket.archive': {'bucket_id'},
+    'workstream.archive': {'workstream_id'},
+    'planner.create': {'title', 'notes', 'due_date'},
+    'planner.update': {'item_id', 'title', 'notes', 'due_date', 'done'},
     'memo.create': {'title', 'body', 'banner_days', 'kind', 'due_date'},
     'article.create': {'title', 'body'},
 }
@@ -419,7 +433,7 @@ def local_zone(name):
         return ZoneInfo(settings.TIME_ZONE)
 
 
-def build_workspace_snapshot(workspace_id, actor, registry, query=''):
+def build_workspace_snapshot(workspace_id, actor, registry, query='', task_chars=TASK_CHARS, zone=None):
     """Build the small, non-identifying workspace view sent to the provider."""
     workspace = Workspace.objects.filter(id=workspace_id).first()
 
@@ -427,8 +441,12 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         _seen_tasks(workspace_id, actor)
         .exclude(state='archived')
         .select_related('assignee', 'project_ref', 'workstream_ref')
+        .prefetch_related('assignees', 'subtasks')
     )
-    tasks = list(live_tasks.order_by('-updated_at')[:MAX_SNAPSHOT_TASKS])
+    # Work still open comes first, so finished work is what gives way when the
+    # allowance runs out.
+    closed = Case(When(status__in=['done', 'cancelled'], then=Value(1)), default=Value(0), output_field=IntegerField())
+    tasks = list(live_tasks.order_by(closed, '-updated_at')[:MAX_SNAPSHOT_TASKS])
     # Words from the question, matched against titles, buckets, projects and
     # workstreams, so a task older than the recent window can still be named.
     words = [
@@ -446,10 +464,12 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         seen = {task.id for task in tasks}
         extra = [task for task in live_tasks.filter(match).exclude(id__in=seen).order_by('-updated_at')[:MAX_SNAPSHOT_MATCHES]]
         matched = len(extra)
-        tasks += extra
+        # Ahead of the rest: what the question names must make the cut.
+        tasks = extra + tasks
     task_rows = []
+    used = 0
     for task in tasks:
-        task_rows.append({
+        row = {
             'id': task.id,
             'code': task.code,
             'title': registry.mask(task.title),
@@ -464,7 +484,12 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
             'progress_percent': task.progress_percent,
             'bucket': registry.mask(task.bucket),
             'labels': [registry.mask(label) for label in (task.labels or [])],
-        })
+            **task_detail_fields(task, registry),
+        }
+        used += len(json.dumps(row, separators=(',', ':')))
+        if task_rows and used > task_chars:
+            break
+        task_rows.append(row)
 
     projects = _seen_projects(workspace_id, actor).order_by('name')[:MAX_SNAPSHOT_PROJECTS]
     project_rows = []
@@ -590,6 +615,9 @@ def build_workspace_snapshot(workspace_id, actor, registry, query=''):
         'recent_struggles': recent_struggles,
         'actor_is_owner': actor_is_owner,
         'recent_proposals': _recent_proposals(workspace_id, actor, registry),
+        'calendar': calendar_rows(workspace_id, registry, today, zone or local_zone(None)),
+        'follow_ups': follow_up_rows(workspace_id, registry),
+        'my_planner': own_planner(workspace_id, actor, registry, today),
     }
 
 
@@ -659,7 +687,15 @@ def action_instructions(snapshot):
         'When a request needs more than that, propose the first batch as actions, then say in "answer" how many are left and that the user can reply "continue" for the next batch. '
         'On "continue", skip every task whose title already appears in the snapshot or in your earlier replies and propose the next batch; never propose the same task twice. '
         'A spreadsheet to load in bulk with its own columns belongs in Import data, which previews every row before anything is written. '
-        'Allowed action kinds are task.create, task.update, task.archive, task.delete, project.create, project.update, project.delete, workstream.update, bucket.update, workstream.create, bucket.create, task.comment, event.create, follow_up.create, memo.create, and article.create. '
+        'Allowed action kinds are task.create, task.update, task.archive, task.delete, project.create, project.update, project.delete, workstream.update, bucket.update, workstream.create, bucket.create, task.comment, event.create, follow_up.create, follow_up.update, subtask.create, subtask.update, bucket.archive, workstream.archive, planner.create, planner.update, memo.create, and article.create. '
+        'subtask.create takes task_id, title and optionally assignee_ref. subtask.update takes subtask_id (listed on the task) with title or completed. '
+        'follow_up.update takes follow_up_id with status (open or completed), note, due_date or assignee_ref. '
+        'bucket.archive takes bucket_id and workstream.archive takes workstream_id; both are refused while open tasks remain there, so propose moving or finishing those first. '
+        'A task repeats when its recurrence is daily, weekly or monthly; set recurrence on task.create or task.update to make or stop a routine. '
+        'planner.create (title, notes, due_date) and planner.update (item_id with title, notes, due_date or done) change the current user\'s own private planner and nobody else\'s. '
+        'The snapshot lists every board the current user can see. Each task shows its description, blocker, subtasks, everyone assigned when more than one, and "repeats" for a routine such as those in Daily operations. '
+        '"calendar" holds events from the past week onward, "follow_ups" the open follow-ups, and "my_planner" the current user\'s private planner and plan for today. Use my_planner only to help that person plan, and never put its contents in anything the team sees unless they ask. '
+        'Read all of this before planning: check what is already scheduled, overdue, blocked, repeating or unassigned on every board. '
         'workstream.create takes name. bucket.create takes name and exactly one of workstream_id or project_id; put it before the tasks that move into it, in the same reply. A new workstream has no id until it is confirmed, so propose its buckets in a later reply. '
         'task.comment takes task_id and body. follow_up.create takes note and optionally due_date, task_id and assignee_ref. '
         'event.create takes title, start_at and end_at as YYYY-MM-DDTHH:MM in the user\'s local time (the snapshot\'s "timezone"), and optionally description and event_type (meeting, focus, deadline or reminder). Ask when a date or time is missing rather than inventing one. '
@@ -893,7 +929,17 @@ def _validate_action(action, registry, workspace_id, actor, planned_buckets=()):
 
     cleaned = {}
     for field, value in arguments.items():
-        if field == 'assignee_refs':
+        if field in {'completed', 'done'}:
+            if not isinstance(value, bool):
+                raise ActionValidationError(f'{field.title()} must be true or false.')
+            cleaned[field] = value
+        elif field == 'recurrence':
+            if value not in TASK_RECURRENCES:
+                raise ActionValidationError('A task repeats daily, weekly, monthly or not at all.')
+            cleaned[field] = value
+        elif field == 'notes':
+            cleaned[field] = _clean_string(value, registry, field, 4000)
+        elif field == 'assignee_refs':
             if not isinstance(value, list) or not 1 <= len(value) <= MAX_TASK_ASSIGNEES:
                 raise ActionValidationError(f'Choose between 1 and {MAX_TASK_ASSIGNEES} people for a task.')
             refs = [str(item or '').strip() for item in value]
@@ -912,7 +958,7 @@ def _validate_action(action, registry, workspace_id, actor, planned_buckets=()):
             cleaned[field] = value
         elif field == 'note':
             cleaned[field] = _clean_string(value, registry, field, 500)
-        elif field in {'task_id', 'project_id', 'workstream_id', 'bucket_id'}:
+        elif field in {'task_id', 'project_id', 'workstream_id', 'bucket_id', 'subtask_id', 'follow_up_id', 'item_id'}:
             if value in ('', None):
                 cleaned[field] = None
             elif isinstance(value, bool) or not isinstance(value, int):
@@ -954,6 +1000,8 @@ def _validate_action(action, registry, workspace_id, actor, planned_buckets=()):
                 title_limit = 80
             if kind == 'workstream.create':
                 title_limit = 120
+            elif kind.startswith('planner.'):
+                title_limit = 300
             cleaned[field] = _clean_string(value, registry, field, title_limit)
             if not cleaned[field]:
                 raise ActionValidationError(f'{field.title()} is required.')
@@ -969,7 +1017,7 @@ def _validate_action(action, registry, workspace_id, actor, planned_buckets=()):
             cleaned[field] = date_value or None
         elif field == 'status':
             status = str(value or '').strip()
-            allowed = TASK_STATUSES if kind.startswith('task.') else PROJECT_STATUSES
+            allowed = TASK_STATUSES if kind.startswith('task.') else FOLLOW_UP_STATUSES if kind.startswith('follow_up.') else PROJECT_STATUSES
             if status not in allowed:
                 raise ActionValidationError('The proposed status is invalid.')
             cleaned[field] = status
@@ -1105,7 +1153,83 @@ def _validate_rename(kind, cleaned, membership, workspace_id, actor):
         raise ActionValidationError('Bucket was not found in this workspace.')
 
 
+def _open_tasks_in(workspace_id, bucket=None, workstream_id=None):
+    if bucket is not None:
+        tasks = tasks_in_bucket_scope(workspace_id, bucket.name, bucket.project_id, bucket.workstream_id)
+    else:
+        tasks = Task.objects.filter(workspace_id=workspace_id, workstream_ref_id=workstream_id)
+    return tasks.exclude(state='archived').exclude(status__in=['done', 'cancelled']).count()
+
+
+def _refuse_busy_place(count, what):
+    if count:
+        raise ActionValidationError(f'That {what} still has {count} open {"task" if count == 1 else "tasks"}. Move or finish them first.')
+
+
+def _can_edit_task(task, membership, actor):
+    return (
+        membership.has_permission('edit_team_tasks') or task.assignee_id == actor.id
+        or any(user.id == actor.id for user in task.assignee_users()) or task_board_member(task, actor)
+    )
+
+
+def _validate_change(kind, cleaned, membership, workspace_id, actor):
+    """Archives, subtasks, follow-up changes and the reader's own planner."""
+    if kind == 'bucket.archive':
+        if membership.role not in {'owner', 'manager'}:
+            raise ActionValidationError('Only owners and managers can archive buckets.')
+        buckets = PlanBucket.objects.filter(workspace_id=workspace_id, is_active=True)
+        bucket = visible_buckets(buckets, workspace_id, actor, membership).filter(id=cleaned.get('bucket_id')).first()
+        if bucket is None:
+            raise ActionValidationError('Bucket was not found in this workspace.')
+        _refuse_busy_place(_open_tasks_in(workspace_id, bucket=bucket), 'bucket')
+    elif kind == 'workstream.archive':
+        if not membership.has_permission('manage_workstreams'):
+            raise ActionValidationError('You do not have permission to archive workstreams.')
+        if not visible_workstreams(workspace_id, actor, membership).filter(id=cleaned.get('workstream_id'), is_active=True).exists():
+            raise ActionValidationError('Workstream was not found in this workspace.')
+        _refuse_busy_place(_open_tasks_in(workspace_id, workstream_id=cleaned['workstream_id']), 'workstream')
+    elif kind == 'subtask.create':
+        task = _seen_tasks(workspace_id, actor).filter(id=cleaned.get('task_id')).first()
+        if task is None:
+            raise ActionValidationError('Task was not found in this workspace.')
+        if not cleaned.get('title'):
+            raise ActionValidationError('A subtask needs a title.')
+        if not _can_edit_task(task, membership, actor):
+            raise ActionValidationError('You do not have permission to edit that task.')
+    elif kind == 'subtask.update':
+        subtask = TaskSubtask.objects.filter(
+            id=cleaned.get('subtask_id'), task_id__in=_seen_tasks(workspace_id, actor).values('id'),
+        ).select_related('task').first()
+        if subtask is None:
+            raise ActionValidationError('Subtask was not found.')
+        if not {'title', 'completed'} & set(cleaned):
+            raise ActionValidationError('Say what to change on the subtask.')
+        if not _can_edit_task(subtask.task, membership, actor):
+            raise ActionValidationError('You do not have permission to edit that task.')
+    elif kind == 'follow_up.update':
+        follow_up = FollowUp.objects.filter(id=cleaned.get('follow_up_id'), workspace_id=workspace_id).first()
+        if follow_up is None:
+            raise ActionValidationError('Follow-up was not found.')
+        if len(set(cleaned) - {'follow_up_id'}) == 0:
+            raise ActionValidationError('Say what to change on the follow-up.')
+        if membership.role not in {'owner', 'manager'} and actor.id not in {follow_up.created_by_id, follow_up.assigned_to_id}:
+            raise ActionValidationError('You do not have permission to change that follow-up.')
+    elif kind == 'planner.create':
+        if not cleaned.get('title'):
+            raise ActionValidationError('A planner item needs a title.')
+    else:
+        # Only ever the reader's own: another person's item is simply not found.
+        if not PersonalTask.objects.filter(id=cleaned.get('item_id'), owner=actor, planner__workspace_id=workspace_id).exists():
+            raise ActionValidationError('That item is not on your planner.')
+        if len(set(cleaned) - {'item_id'}) == 0:
+            raise ActionValidationError('Say what to change on your planner.')
+
+
 def _validate_addition(kind, cleaned, membership, workspace_id, actor):
+    if kind in ARCHIVES_A_PLACE or kind in {'subtask.create', 'subtask.update', 'follow_up.update', 'planner.create', 'planner.update'}:
+        _validate_change(kind, cleaned, membership, workspace_id, actor)
+        return
     if kind == 'workstream.create':
         if not cleaned.get('name'):
             raise ActionValidationError('A name is required.')
@@ -1227,8 +1351,10 @@ def _action_payload(kind, arguments, registry):
         payload['assignee_id'] = registry.user_id_for_ref(payload.pop('assignee_ref'))
     if 'assignee_refs' in payload:
         payload['assignee_ids'] = [registry.user_id_for_ref(ref) for ref in payload.pop('assignee_refs')]
-    if kind == 'follow_up.create' and 'assignee_ref' in payload:
+    if kind in {'follow_up.create', 'follow_up.update'} and 'assignee_ref' in payload:
         payload['assigned_to'] = registry.user_id_for_ref(payload.pop('assignee_ref'))
+    if kind == 'subtask.create' and 'assignee_ref' in payload:
+        payload['assignee_id'] = registry.user_id_for_ref(payload.pop('assignee_ref'))
     for field, value in list(payload.items()):
         if isinstance(value, str):
             payload[field] = registry.expand(value)
@@ -1258,7 +1384,7 @@ def _refuse_full_members(kind, payload, workspace_id):
 
     Someone already on a task may stay on it; only new work is refused.
     """
-    if kind not in {'task.create', 'task.update', 'follow_up.create'}:
+    if kind not in {'task.create', 'task.update', 'follow_up.create', 'follow_up.update', 'subtask.create'}:
         return None
     wanted = {payload.get('assignee_id'), payload.get('assigned_to'), *(payload.get('assignee_ids') or [])} - {None}
     if kind == 'task.update':
@@ -1330,7 +1456,46 @@ def _described_change(field, value):
     return f'{label}: {value if value not in (None, "") else "none"}'
 
 
+def _change_summary(kind, payload, registry):
+    if kind == 'bucket.archive':
+        item = PlanBucket.objects.filter(id=payload.get('bucket_id')).select_related('workstream', 'project').first()
+        board = (item.workstream or item.project) if item else None
+        return f'Archive bucket "{item.name if item else "Unknown"}"' + (f' on {board.name}' if board else '')
+    if kind == 'workstream.archive':
+        item = LookupValue.objects.filter(id=payload.get('workstream_id')).only('name').first()
+        return f'Archive workstream "{item.name if item else "Unknown"}"'
+    details = []
+    if payload.get('assignee_id') or payload.get('assigned_to'):
+        details.append(_described_change('assignee_id', payload.get('assignee_id') or payload.get('assigned_to')))
+    for field in ('status', 'due_date'):
+        if field in payload:
+            details.append(_described_change(field, payload[field]))
+    if 'completed' in payload or 'done' in payload:
+        details.append('done' if payload.get('completed', payload.get('done')) else 'not done')
+    if 'notes' in payload:
+        details.append('notes')
+    ending = f' ({", ".join(details)})' if details else ''
+    if kind == 'subtask.create':
+        task = Task.objects.filter(id=payload.get('task_id')).only('title').first()
+        return f'Add subtask "{payload["title"][:120]}" to task "{registry.expand(task.title if task else "Unknown task")[:100]}"{ending}'
+    if kind == 'subtask.update':
+        item = TaskSubtask.objects.filter(id=payload.get('subtask_id')).only('title').first()
+        renamed = f' renamed to "{payload["title"][:100]}"' if 'title' in payload else ''
+        return f'Change subtask "{item.title[:100] if item else "Unknown"}"{renamed}{ending}'
+    if kind == 'follow_up.update':
+        item = FollowUp.objects.filter(id=payload.get('follow_up_id')).only('note').first()
+        note = payload.get('note') or (item.note if item else 'Unknown')
+        return f'Update follow-up "{note[:120]}"{ending}'
+    if kind == 'planner.create':
+        return f'Add "{payload["title"][:160]}" to your planner{ending}'
+    item = PersonalTask.objects.filter(id=payload.get('item_id')).only('title').first()
+    renamed = f' renamed to "{payload["title"][:100]}"' if 'title' in payload else ''
+    return f'On your planner, change "{item.title[:120] if item else "Unknown"}"{renamed}{ending}'
+
+
 def _addition_summary(kind, payload, registry):
+    if kind in ARCHIVES_A_PLACE or kind in {'subtask.create', 'subtask.update', 'follow_up.update', 'planner.create', 'planner.update'}:
+        return _change_summary(kind, payload, registry)
     if kind == 'workstream.create':
         return f'Create workstream "{payload["name"]}"'
     if kind == 'bucket.create':
@@ -1498,6 +1663,10 @@ def _current_values(action, before):
         return {'state': Task.objects.get(id=action.payload.get('task_id')).state}
     if action.kind == 'workstream.update':
         return {'name': LookupValue.objects.get(id=action.payload.get('workstream_id')).name}
+    if action.kind == 'workstream.archive':
+        return {'is_active': LookupValue.objects.get(id=action.payload.get('workstream_id')).is_active}
+    if action.kind == 'bucket.archive':
+        return {'is_active': PlanBucket.objects.get(id=action.payload.get('bucket_id')).is_active}
     return {'name': PlanBucket.objects.get(id=action.payload.get('bucket_id')).name}
 
 
@@ -1507,7 +1676,7 @@ def _change_in_place(action, actor, changes):
     request.user = actor
     if action.kind in {'task.update', 'task.archive'}:
         return _call_view(task_detail, request, task_id=action.payload.get('task_id'))
-    if action.kind == 'workstream.update':
+    if action.kind in {'workstream.update', 'workstream.archive'}:
         return _call_view(lookup_value_detail, request, workspace_id=action.workspace_id, value_id=action.payload.get('workstream_id'))
     return _call_view(plan_bucket_detail, request, workspace_id=action.workspace_id, bucket_id=action.payload.get('bucket_id'))
 
@@ -1552,6 +1721,12 @@ def _post(view, actor, payload, **kwargs):
     return _call_view(view, request, **kwargs)
 
 
+def _patch(view, actor, payload, **kwargs):
+    request = RequestFactory().patch('/api/zuri-change/', data=json.dumps(payload), content_type='application/json')
+    request.user = actor
+    return _call_view(view, request, **kwargs)
+
+
 def execute_action(action, actor):
     factory = RequestFactory()
     payload = action.payload
@@ -1559,6 +1734,33 @@ def execute_action(action, actor):
     full = _refuse_full_members(action.kind, payload, action.workspace_id)
     if full:
         raise ActionExecutionError(full, 409)
+    if action.kind in ARCHIVES_A_PLACE:
+        if action.kind == 'bucket.archive':
+            bucket = PlanBucket.objects.filter(id=payload.get('bucket_id'), workspace_id=action.workspace_id).first()
+            busy = _open_tasks_in(action.workspace_id, bucket=bucket) if bucket else 0
+        else:
+            busy = _open_tasks_in(action.workspace_id, workstream_id=payload.get('workstream_id'))
+        if busy:
+            raise ActionExecutionError('There are open tasks there again. Move or finish them first.', 409)
+        result = _change_in_place(action, actor, {'is_active': False})
+        return {**result, 'undo': {'before': {'is_active': True}, 'after': {'is_active': False}}}
+    if action.kind == 'subtask.create':
+        if not _seen_tasks(action.workspace_id, actor).filter(id=payload.get('task_id')).exists():
+            raise ActionExecutionError('Task was not found in this workspace.', 404)
+        body = {key: value for key, value in payload.items() if key != 'task_id'}
+        return _post(task_subtask_list, actor, body, task_id=payload.get('task_id'))
+    if action.kind == 'subtask.update':
+        body = {key: value for key, value in payload.items() if key != 'subtask_id'}
+        return _patch(task_subtask_detail, actor, body, subtask_id=payload.get('subtask_id'))
+    if action.kind == 'follow_up.update':
+        body = {key: value for key, value in payload.items() if key != 'follow_up_id'}
+        return _patch(follow_up_detail, actor, body, follow_up_id=payload.get('follow_up_id'))
+    if action.kind == 'planner.create':
+        body = {key: value for key, value in payload.items() if value is not None}
+        return _post(personal_task_list, actor, body, workspace_id=action.workspace_id)
+    if action.kind == 'planner.update':
+        body = {('is_done' if key == 'done' else key): value for key, value in payload.items() if key != 'item_id'}
+        return _patch(personal_task_detail, actor, body, workspace_id=action.workspace_id, task_id=payload.get('item_id'))
     if action.kind == 'workstream.create':
         return _post(lookup_value_list, actor, {'kind': 'workstream', 'name': payload['name']}, workspace_id=action.workspace_id)
     if action.kind == 'bucket.create':

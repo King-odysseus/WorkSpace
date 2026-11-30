@@ -32,6 +32,7 @@ from .file_responses import stored_file_response
 from .sanitize import sanitize_document_content
 from .web_search import SearchError, search_query, search_section, search_web
 from .views import one_notification_per_person, parse_int, require_workspace_member
+from .ai_context import task_budget
 from .ai_stream import read_provider_stream, visible_reply
 from .ai_actions import (
     CREATES_A_PLACE,
@@ -613,8 +614,10 @@ def workspace_ai_chat(request, workspace_id):
             {**turn, 'content': privacy.mask(turn['content'])}
             for turn in history
         ]
-        snapshot = build_workspace_snapshot(workspace_id, request.user, privacy, query=message)
         zone = local_zone(payload.get('timezone'))
+        snapshot = build_workspace_snapshot(
+            workspace_id, request.user, privacy, query=message, task_chars=task_budget(model), zone=zone,
+        )
         snapshot['timezone'] = zone.key
         snapshot['today'] = timezone.localdate(timezone=zone).isoformat()
         snapshot['today_weekday'] = timezone.localdate(timezone=zone).strftime('%A')
