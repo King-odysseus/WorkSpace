@@ -3327,7 +3327,7 @@ def member_detail(request, workspace_id, user_id):
             {'error': 'Weekly capacity is calculated from daily hours and working days.'},
             status=400,
         )
-    unknown_fields = set(payload) - {'role', 'permissions', 'daily_capacity_minutes', 'working_days'}
+    unknown_fields = set(payload) - {'role', 'permissions', 'daily_capacity_minutes', 'working_days', 'no_capacity'}
     if unknown_fields:
         return JsonResponse({'error': f'Unsupported fields: {", ".join(sorted(unknown_fields))}.'}, status=400)
     if membership.role == 'owner' and ({'role', 'permissions'} & set(payload)):
@@ -3378,8 +3378,12 @@ def member_detail(request, workspace_id, user_id):
                 return JsonResponse({'error': 'Working days must not contain duplicates.'}, status=400)
             working_days.append(raw_day)
         membership.working_days = sorted(working_days)
+    if 'no_capacity' in payload:
+        if not isinstance(payload['no_capacity'], bool):
+            return JsonResponse({'error': 'no_capacity must be true or false.'}, status=400)
+        membership.no_capacity = payload['no_capacity']
     membership.weekly_capacity_minutes = membership.calculated_weekly_capacity_minutes()
-    membership.save(update_fields=['role', 'permissions', 'daily_capacity_minutes', 'working_days', 'weekly_capacity_minutes'])
+    membership.save(update_fields=['role', 'permissions', 'daily_capacity_minutes', 'working_days', 'weekly_capacity_minutes', 'no_capacity'])
     if role_changed and membership.user_id != request.user.id:
         # Deliberately absent from NOTIFICATION_KIND_PREFERENCE so this is never
         # silenced: the target is still a member and needs to know their access

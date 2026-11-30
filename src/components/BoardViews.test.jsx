@@ -58,6 +58,7 @@ const renderBoard = ({
   currentUserId,
   workspaceRole,
   members = [{ id: 9, first_name: 'Dana', last_name: 'Reed', role: 'member' }],
+  onUpdateMemberCapacity,
 }) =>
   render(
     <TeamBoardView
@@ -81,6 +82,7 @@ const renderBoard = ({
       onOpenTask={noop}
       onUpdateMemberRole={noop}
       onRemoveMember={noop}
+      onUpdateMemberCapacity={onUpdateMemberCapacity}
       onCancelInvitation={noop}
       onResendInvitation={noop}
       onNavigate={noop}
@@ -986,4 +988,29 @@ it('does not call someone Available on the Team page unless they are actually on
   fireEvent.click(screen.getByRole('tab', { name: 'Offline 1' }))
   expect(screen.getByRole('button', { name: 'Open Ned Neverseen profile' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Open Olive Online profile' })).not.toBeInTheDocument()
+})
+
+it('marks a member as having no capacity without removing them', () => {
+  const onUpdateMemberCapacity = vi.fn()
+  const members = [
+    { id: 8, first_name: 'Olu', last_name: 'Peer', role: 'manager' },
+    { id: 9, first_name: 'Dana', last_name: 'Reed', role: 'member', no_capacity: true },
+  ]
+  renderBoard({ tasks: [], members, canManageMembers: true, currentUserId: 7, workspaceRole: 'manager', onUpdateMemberCapacity })
+
+  const dana = screen.getByRole('switch', { name: 'No capacity for Dana Reed' })
+  expect(dana).toHaveAttribute('aria-checked', 'true')
+  // Still listed in the team, with the state beside the name.
+  expect(screen.getByRole('button', { name: 'Open Dana Reed profile' })).toBeInTheDocument()
+  // A manager may only mark regular members.
+  expect(screen.queryByRole('switch', { name: 'No capacity for Olu Peer' })).not.toBeInTheDocument()
+
+  fireEvent.click(dana)
+  expect(onUpdateMemberCapacity).toHaveBeenCalledWith(members[1], false)
+})
+
+it('shows no capacity switch to someone who cannot manage members', () => {
+  renderBoard({ tasks: [], onUpdateMemberCapacity: vi.fn() })
+
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument()
 })

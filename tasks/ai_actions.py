@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 
 from .board_access import is_board_member, visible_buckets, visible_projects, visible_tasks, visible_workstreams
-from .models import AiAction, CalendarEvent, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceDocument, WorkspaceSetting
+from .models import AiAction, CalendarEvent, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, UserProfile, Workspace, WorkspaceDocument, WorkspaceSetting
 from .memo_views import memo_list
 from .article_views import article_list
 from .views import calendar_event_list, follow_up_list, lookup_value_detail, lookup_value_list, plan_bucket_detail, plan_bucket_list, task_comment_list, task_detail, task_list, project_detail, project_list
@@ -271,6 +271,7 @@ class PrivacyRegistry:
                 'ref': placeholder,
                 'role': membership.role,
                 'is_current_user': user.id == actor.id,
+                'no_capacity': membership.no_capacity,
                 'daily_capacity_minutes': membership.daily_capacity_minutes,
                 'weekly_capacity_minutes': membership.weekly_capacity_minutes,
             })
@@ -597,10 +598,18 @@ def _members_with_notes(workspace_id, actor, registry):
     leads = Membership.objects.filter(workspace_id=workspace_id, user=actor, role__in=['owner', 'manager']).exists()
     setting = WorkspaceSetting.objects.filter(workspace_id=workspace_id).first() if leads else None
     notes = (setting.ai_member_notes if setting else None) or {}
+    titles = dict(
+        UserProfile.objects.filter(user_id__in=registry.placeholder_to_user_id.values())
+        .exclude(job_role='').values_list('user_id', 'job_role')
+    )
     members = []
     for member in registry.members:
-        note = notes.get(str(registry.placeholder_to_user_id.get(member['ref'])))
-        members.append({**member, 'handles': registry.mask(note)} if note else member)
+        user_id = registry.placeholder_to_user_id.get(member['ref'])
+        note = notes.get(str(user_id))
+        row = {**member, 'handles': registry.mask(note)} if note else dict(member)
+        if titles.get(user_id):
+            row['job_role'] = registry.mask(titles[user_id])
+        members.append(row)
     return members
 
 
@@ -682,6 +691,7 @@ def action_instructions(snapshot):
         'Never delete anything the user did not clearly ask to delete.\n\n'
         'As a co-business partner, you always propose changes and never implement them yourself. '
         'Every suggested workspace change must use the existing pending action format shown above. '
+        'A member whose "no_capacity" is true is full: never propose giving them a task or follow-up, leave them out of any allocation, and say who is marked full when it affects the plan. Their existing work stays theirs unless the user asks to move it. '
         'A member\'s "handles" says what they are responsible for. Suggest who should take work by that first, then by capacity and current load; where it is missing, say you are judging from their current tasks. '
         'When advising, use the workspace location and team capacity together with recent task history and remembered struggles to suggest improvements. '
         'Use recent_struggles from the workspace snapshot when advising, so past struggles shape later answers. '
@@ -1243,6 +1253,23 @@ def action_group(action):
     return 'Other changes'
 
 
+def _refuse_full_members(kind, payload, workspace_id):
+    """Why this change cannot hand work to someone marked as full, or None.
+
+    Someone already on a task may stay on it; only new work is refused.
+    """
+    if kind not in {'task.create', 'task.update', 'follow_up.create'}:
+        return None
+    wanted = {payload.get('assignee_id'), payload.get('assigned_to'), *(payload.get('assignee_ids') or [])} - {None}
+    if kind == 'task.update':
+        task = Task.objects.filter(id=payload.get('task_id'), workspace_id=workspace_id).first()
+        if task:
+            wanted -= {user.id for user in task.assignee_users()}
+    full = Membership.objects.filter(workspace_id=workspace_id, user_id__in=wanted, no_capacity=True).select_related('user')
+    names = ', '.join(sorted(item.user.get_full_name() or item.user.email for item in full))
+    return f'{names} is marked as having no capacity, so Zuri did not give them more work.' if names else None
+
+
 def _nothing_to_change(kind, payload):
     """Why a proposal would leave the workspace as it is, or None if it would not.
 
@@ -1392,9 +1419,9 @@ def create_action_proposal(action, registry, workspace_id, actor, planned_bucket
         for field in ('start_at', 'end_at'):
             moment = datetime.fromisoformat(payload[field])
             payload[field] = (moment if moment.tzinfo else moment.replace(tzinfo=zone)).isoformat()
-    already = _nothing_to_change(kind, payload)
-    if already:
-        raise ActionValidationError(already)
+    refusal = _nothing_to_change(kind, payload) or _refuse_full_members(kind, payload, workspace_id)
+    if refusal:
+        raise ActionValidationError(refusal)
     proposal = AiAction.objects.create(
         workspace_id=workspace_id,
         requested_by=actor,
@@ -1528,6 +1555,10 @@ def _post(view, actor, payload, **kwargs):
 def execute_action(action, actor):
     factory = RequestFactory()
     payload = action.payload
+    # Checked again: someone may have been marked full since the proposal.
+    full = _refuse_full_members(action.kind, payload, action.workspace_id)
+    if full:
+        raise ActionExecutionError(full, 409)
     if action.kind == 'workstream.create':
         return _post(lookup_value_list, actor, {'kind': 'workstream', 'name': payload['name']}, workspace_id=action.workspace_id)
     if action.kind == 'bucket.create':

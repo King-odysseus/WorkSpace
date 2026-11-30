@@ -815,3 +815,67 @@ class ZuriWebSearchTests(_ZuriCase):
         _, _, searched = self.ask({'message': 'Find what Gregory asked about', 'web_search': True}, return_value=[])
         self.assertNotIn('Gregory', searched.call_args.args[-1])
 
+
+class ZuriNoCapacityTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.member = User.objects.create_user(username='full-member@example.com', email='full-member@example.com', password='secure-pass-123', first_name='Dana', last_name='Cole')
+        self.membership = Membership.objects.create(workspace=self.workspace, user=self.member, role='member')
+        self.task = Task.objects.create(workspace=self.workspace, title='Plan', bucket='Backlog')
+
+    def mark(self, full=True):
+        return self.client.patch(
+            reverse('member-detail', args=[self.workspace.id, self.member.id]),
+            data=json.dumps({'no_capacity': full}), content_type='application/json',
+        )
+
+    def ref(self):
+        return PrivacyRegistry(self.workspace.id, self.owner).user_id_to_placeholder[self.member.id]
+
+    def assign(self, **extra):
+        return {'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'assignee_ref': self.ref(), **extra}}
+
+    def test_the_owner_marks_a_member_full_without_removing_them(self):
+        response = self.mark()
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()['member']['no_capacity'])
+        self.assertTrue(Membership.objects.get(id=self.membership.id).no_capacity)
+        self.assertEqual(self.mark(False).json()['member']['no_capacity'], False)
+
+    def test_only_true_or_false_is_accepted_and_members_cannot_set_it(self):
+        self.assertEqual(self.mark('yes').status_code, 400)
+        self.client.force_login(self.member)
+        self.assertEqual(self.mark().status_code, 403)
+
+    def test_zuri_is_told_and_cannot_give_them_work(self):
+        self.mark()
+        _, body = self.chat({'message': 'Who can take this?'})
+        flags = {member['ref']: member['no_capacity'] for member in self.snapshot(body)['members']}
+        self.assertTrue(flags[self.ref()])
+        result = self.propose(
+            self.assign(),
+            {'kind': 'task.create', 'arguments': {'title': 'New', 'assignee_refs': ['me', self.ref()]}},
+            {'kind': 'follow_up.create', 'arguments': {'note': 'Chase', 'assignee_ref': self.ref()}},
+        )
+        self.assertEqual(result['pending_actions'], [])
+        self.assertIn('Dana Cole is marked as having no capacity', result['action_error'])
+
+    def test_work_they_already_have_can_still_be_changed(self):
+        self.task.assignee = self.member
+        self.task.save()
+        self.mark()
+        result = self.propose(self.assign(priority='high'))
+        self.assertEqual(len(result['pending_actions']), 1, result.get('action_error'))
+
+    def test_marking_them_full_stops_a_waiting_proposal(self):
+        [proposal] = self.propose(self.assign())['pending_actions']
+        self.mark()
+        response = self.confirm(proposal['id'])
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNone(Task.objects.get(id=self.task.id).assignee_id)
+
+    def test_you_can_still_assign_them_yourself(self):
+        self.mark()
+        response = self.client.patch(f'/api/tasks/{self.task.id}/', data=json.dumps({'assignee_id': self.member.id}), content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+

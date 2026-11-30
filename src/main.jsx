@@ -6790,6 +6790,29 @@ function WorkspaceView({
     }));
     onRefresh();
   };
+  const updateMemberCapacity = async (member, noCapacity) => {
+    const responseData = await runAction(
+      async () =>
+        fetch(`/api/workspaces/${workspaceId}/members/${member.id}/`, {
+          method: "PATCH",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": await getCsrfToken(),
+          },
+          body: JSON.stringify({ no_capacity: noCapacity }),
+        }),
+      "Member capacity could not be updated.",
+    );
+    if (!responseData) return;
+    setLocalData((current) => ({
+      ...current,
+      members: current.members.map((item) =>
+        item.id === member.id ? responseData.member : item,
+      ),
+    }));
+    onRefresh();
+  };
   const removeMember = async (member) => {
     if (
       member.role === "owner" ||
@@ -10415,6 +10438,7 @@ function WorkspaceView({
           onOpenTask={onOpenTask}
           onUpdateMemberRole={updateMemberRole}
           onRemoveMember={removeMember}
+          onUpdateMemberCapacity={updateMemberCapacity}
           onCancelInvitation={cancelInvitation}
           onResendInvitation={resendInvitation}
           onNavigate={onNavigate}

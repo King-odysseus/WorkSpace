@@ -2497,6 +2497,13 @@ input[type='date']::-webkit-calendar-picker-indicator, input[type='time']::-webk
 .ai-settings-switch[aria-checked='true'] { background: var(--pencil-navy); }
 .ai-settings-switch[aria-checked='true'] > span { transform: translateX(20px); }
 .ai-settings-switch:disabled { cursor: not-allowed; opacity: .5; }
+.pencil-team-availability { display: grid; min-width: 0; justify-items: start; gap: 6px; }
+.team-capacity-switch { display: inline-flex; align-items: center; gap: 6px; color: var(--pencil-text-muted); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.team-capacity-switch .ai-settings-switch { width: 34px; height: 18px; min-height: 18px; }
+.team-capacity-switch .ai-settings-switch > span { width: 14px; height: 14px; }
+.team-capacity-switch .ai-settings-switch[aria-checked='true'] { background: var(--pencil-danger); }
+.team-capacity-switch .ai-settings-switch[aria-checked='true'] > span { transform: translateX(16px); }
+.pencil-team-status.no-capacity { background: var(--pencil-alert-danger-fill); color: var(--pencil-alert-danger-text); }
 .ai-settings-switch:focus-visible, .ai-settings-help-toggle:focus-visible, .ai-provider-radio:focus-visible, .ai-provider-summary:focus-visible, .ai-provider-status:focus-visible, .ai-provider-rotate:focus-visible, .ai-provider-remove-key:focus-visible, .ai-settings-cancel:focus-visible, .ai-settings-save:focus-visible { outline: 2px solid rgb(37 99 235 / 30%); outline-offset: 2px; }
 .ai-settings-providers { padding: 24px 32px 12px; }
 .ai-settings-providers > h3, .ai-settings-members-heading h3 { margin: 0; color: var(--pencil-text); font-size: 14px; font-weight: 600; line-height: 17px; }
@@ -10237,3 +10244,10 @@ aside[class*='bg-navy'] nav { overflow-x: hidden; }
 .timeline-filter-clear { padding: 4px 12px; border: 1px solid var(--pencil-border); border-radius: 999px; background: var(--pencil-surface); font-size: 12px; font-weight: 700; color: #0B0B45; cursor: pointer; }
 .timeline-bar-outside { position: absolute; left: calc(100% + 16px); top: 50%; transform: translateY(-50%); max-width: 260px; overflow: hidden; font-size: 12px; font-weight: 600; color: var(--pencil-text); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .timeline-bar-outside.is-left { left: auto; right: calc(100% + 8px); }
+
+/* On a phone the capacity switch takes a line of its own under the member. */
+@media (max-width: 760px) {
+  .pencil-team-row .pencil-team-availability { display: contents; }
+  .pencil-team-row .team-capacity-switch { grid-column: 1 / -1; grid-row: 2; justify-self: end; min-height: 26px; }
+}
+.team-capacity-switch:has([aria-checked='true']) { color: var(--pencil-danger); }

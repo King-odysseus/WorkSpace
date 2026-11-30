@@ -397,6 +397,7 @@ function TeamBoardView({
   onOpenTask,
   onUpdateMemberRole,
   onRemoveMember,
+  onUpdateMemberCapacity,
   onCancelInvitation,
   onResendInvitation,
   onNavigate,
@@ -1029,6 +1030,9 @@ function TeamBoardView({
       if (!needle) return true;
       return [memberName(item.member), item.member.email].filter(Boolean).join(" ").toLowerCase().includes(needle);
     });
+  // Owners may mark anyone; managers only regular members, as the server allows.
+  const canSetCapacity = (member) =>
+    Boolean(canManageMembers && onUpdateMemberCapacity && (member.role === "member" || workspaceRole === "owner"));
   // The list used to stop at six with no way to see the rest. Six is still the
   // resting size, but a search or "Show all" reveals everyone.
   const TEAM_PREVIEW = 6;
@@ -1090,7 +1094,27 @@ function TeamBoardView({
                   <Avatar name={memberName(item.member)} avatarUrl={item.member.avatar_url} presence={effectivePresence(item.member)} className="pencil-team-avatar" />
                   <span className="pencil-team-person-copy"><strong>{memberName(item.member)}</strong><small>{item.member.job_role || item.member.role || "Member"}{item.location ? ` - ${{ office: "Office", home: "Home", other: "Elsewhere" }[item.location]}${item.locationAssumed ? " (usual)" : ""}` : ""}</small></span>
                 </button>
-                <span className={`pencil-team-status ${label.toLowerCase().replace(" ", "-")}`}>{label}</span>
+                <span className="pencil-team-availability">
+                  {/* With the switch on, its own label says it; a badge beside it would say it twice. */}
+                  {!item.member.no_capacity
+                    ? <span className={`pencil-team-status ${label.toLowerCase().replace(" ", "-")}`}>{label}</span>
+                    : !canSetCapacity(item.member) && <span className="pencil-team-status no-capacity">No capacity</span>}
+                  {canSetCapacity(item.member) && (
+                    <label className="team-capacity-switch" title="Zuri will not give new work to someone with no capacity. They stay in the team.">
+                      <button
+                        type="button"
+                        role="switch"
+                        className="ai-settings-switch"
+                        aria-checked={Boolean(item.member.no_capacity)}
+                        aria-label={`No capacity for ${memberName(item.member)}`}
+                        onClick={() => onUpdateMemberCapacity(item.member, !item.member.no_capacity)}
+                      >
+                        <span aria-hidden="true" />
+                      </button>
+                      <span>No capacity</span>
+                    </label>
+                  )}
+                </span>
                 <span className="pencil-team-workload"><small>{formatCapacityMinutes(item.plannedMinutes)} / {formatCapacityMinutes(item.capacityMinutes)}</small><i><b style={{ width: `${workload}%` }} /></i></span>
                 <span className="pencil-team-task-count">{item.open} tasks</span>
                 <button type="button" className="pencil-team-message" onClick={() => setProfileMember(item.member)} aria-label={`Message ${memberName(item.member)}`}><MessageSquare size={18} /></button>

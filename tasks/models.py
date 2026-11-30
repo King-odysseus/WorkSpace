@@ -154,6 +154,9 @@ class Membership(models.Model):
     working_days = models.JSONField(default=default_working_days)
     weekly_capacity_minutes = models.PositiveIntegerField(default=2400)
     joined_at = models.DateTimeField(auto_now_add=True)
+    # Full for now. The person stays in the team and keeps their work; Zuri is
+    # not to hand them any more.
+    no_capacity = models.BooleanField(default=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['workspace', 'user'], name='unique_workspace_member')]
@@ -202,6 +205,7 @@ class Membership(models.Model):
             'role': self.role,
             'permissions': sorted(self.effective_permissions()),
             'skips_check_ins': self.skips_check_ins,
+            'no_capacity': self.no_capacity,
             'joined_at': self.joined_at.isoformat(),
             'avatar_url': profile.avatar_url if profile else '',
             'company': profile.company if profile else '',
