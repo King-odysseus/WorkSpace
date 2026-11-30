@@ -20,6 +20,16 @@
       "at": "2026-11-19T21:41:32.796Z",
       "stepId": "tested",
       "title": "Have a way to check your work"
+    },
+    {
+      "at": "2026-11-30T09:45:52.212Z",
+      "stepId": "clean",
+      "title": "Commit the changes you have"
+    },
+    {
+      "at": "2026-11-30T09:45:52.212Z",
+      "stepId": "ready",
+      "title": "Everything is in order"
     }
   ],
   "narrative": {
