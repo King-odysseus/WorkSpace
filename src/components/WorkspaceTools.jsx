@@ -1075,7 +1075,8 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     setError('')
     setDocumentNote('')
     try {
-      const payload = { message: asked, provider, history }
+      // So "tomorrow at ten" means ten where the reader is.
+      const payload = { message: asked, provider, history, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
       if (attachment) payload.file_id = attachment.id
       const response = await fetch(`/api/workspaces/${workspaceId}/ai/chat/`, { method: 'POST', credentials: 'include', headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }), body: JSON.stringify(payload) })
       const result = await response.json()

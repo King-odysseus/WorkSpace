@@ -32,6 +32,7 @@ from .file_responses import stored_file_response
 from .sanitize import sanitize_document_content
 from .views import one_notification_per_person, parse_int, require_workspace_member
 from .ai_actions import (
+    CREATES_A_PLACE,
     MAX_ACTION_BATCH,
     MISSING_ACTIONS_NOTE,
     MISSING_ACTIONS_NUDGE,
@@ -44,6 +45,7 @@ from .ai_actions import (
     build_workspace_snapshot,
     create_action_proposal,
     execute_action,
+    local_zone,
     parse_provider_response,
     promises_confirmation,
     refused_over_answer_length,
@@ -653,6 +655,10 @@ def workspace_ai_chat(request, workspace_id):
             for turn in history
         ]
         snapshot = build_workspace_snapshot(workspace_id, request.user, privacy, query=message)
+        zone = local_zone(payload.get('timezone'))
+        snapshot['timezone'] = zone.key
+        snapshot['today'] = timezone.localdate(timezone=zone).isoformat()
+        snapshot['today_weekday'] = timezone.localdate(timezone=zone).strftime('%A')
         document_section, document_meta, document_image = _attached_document(
             payload, workspace_id, privacy, vision=model_reads_images(provider, model),
         )
@@ -810,9 +816,18 @@ def workspace_ai_chat(request, workspace_id):
                 parsed['answer'] = f"{parsed['answer']}\n\n{MISSING_ACTIONS_NOTE}"
         pending_actions = []
         rejected = []
-        for candidate in parsed['actions']:
+        planned_buckets = []
+        # New boards and buckets go first: a batch confirms in this order, and
+        # the tasks that move into them are checked against what is planned.
+        candidates = sorted(parsed['actions'], key=lambda item: str(item.get('kind')) not in CREATES_A_PLACE)
+        for candidate in candidates:
             try:
-                pending_actions.append(create_action_proposal(candidate, privacy, workspace_id, request.user))
+                proposal = create_action_proposal(
+                    candidate, privacy, workspace_id, request.user, planned_buckets=planned_buckets, zone=zone,
+                )
+                pending_actions.append(proposal)
+                if proposal.kind == 'bucket.create':
+                    planned_buckets.append(proposal.payload)
             except (ActionValidationError, PrivacyBoundaryError) as exc:
                 # One bad entry must not throw away the rest of a list the user
                 # asked for, so it is reported alongside the ones that did land.

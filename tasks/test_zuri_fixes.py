@@ -2,7 +2,7 @@
 
 import io
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone as datetime_timezone
 from unittest import mock
 from urllib.error import HTTPError
 
@@ -12,7 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
-from .models import AiAction, AiUsage, LookupValue, Membership, PlanBucket, Project, Task, Workspace, WorkspaceNotification
+from .models import AiAction, AiUsage, CalendarEvent, FollowUp, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceNotification
 from .workspace_tools import _setting
 
 
@@ -554,4 +554,116 @@ class ZuriMemberNotesTests(_ZuriCase):
         self.save({str(self.member.id): 'Publicity'})
         self.client.patch(reverse('workspace-ai-settings', args=[self.workspace.id]), data=json.dumps({'ai_daily_limit': 5}), content_type='application/json')
         self.assertEqual(_setting(self.workspace.id).ai_member_notes, {str(self.member.id): 'Publicity'})
+
+
+class ZuriAdditionActionTests(_ZuriCase):
+    def setUp(self):
+        super().setUp()
+        self.member = User.objects.create_user(username='add-member@example.com', email='add-member@example.com', password='secure-pass-123', first_name='Dana', last_name='Cole')
+        Membership.objects.create(workspace=self.workspace, user=self.member, role='member')
+        self.board = LookupValue.objects.create(workspace=self.workspace, kind='workstream', name='Operations', slug='operations')
+        self.task = Task.objects.create(workspace=self.workspace, title='Plan', workstream_ref=self.board, workstream='Operations', bucket='Backlog')
+
+    def ref(self, user):
+        return PrivacyRegistry(self.workspace.id, self.owner).user_id_to_placeholder[user.id]
+
+    def apply(self, action):
+        result = self.propose(action)
+        self.assertEqual(len(result['pending_actions']), 1, result.get('action_error'))
+        response = self.confirm(result['pending_actions'][0]['id'])
+        self.assertEqual(response.status_code, 200, response.content)
+        return result['pending_actions'][0]['summary']
+
+    def batch(self, ids):
+        return self.client.post(
+            reverse('workspace-ai-action-batch', args=[self.workspace.id]),
+            data=json.dumps({'decision': 'confirm', 'ids': ids}), content_type='application/json',
+        ).json()['results']
+
+    def test_a_workstream_is_created(self):
+        self.apply({'kind': 'workstream.create', 'arguments': {'name': 'December Strategy'}})
+        self.assertTrue(LookupValue.objects.filter(workspace=self.workspace, kind='workstream', name='December Strategy').exists())
+        again = self.propose({'kind': 'workstream.create', 'arguments': {'name': 'December Strategy'}})
+        self.assertIn('already', again['action_error'])
+
+    def test_a_new_bucket_can_take_tasks_in_the_same_batch(self):
+        result = self.propose(
+            {'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'bucket': 'Outreach'}},
+            {'kind': 'bucket.create', 'arguments': {'name': 'Outreach', 'workstream_id': self.board.id}},
+        )
+        proposals = result['pending_actions']
+        self.assertEqual([item['kind'] for item in proposals], ['bucket.create', 'task.update'], result.get('action_error'))
+        self.assertEqual(proposals[0]['summary'], 'Create bucket "Outreach" on Operations')
+        self.assertEqual([item['ok'] for item in self.batch([item['id'] for item in proposals])], [True, True])
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.bucket, 'Outreach')
+
+    def test_a_move_fails_when_its_new_bucket_was_left_out(self):
+        proposals = self.propose(
+            {'kind': 'bucket.create', 'arguments': {'name': 'Outreach', 'workstream_id': self.board.id}},
+            {'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'bucket': 'Outreach'}},
+        )['pending_actions']
+        response = self.confirm(proposals[1]['id'])
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('Confirm the new bucket first', response.json()['error'])
+        self.assertFalse(PlanBucket.objects.filter(name='Outreach').exists())
+
+    def test_a_comment_is_added(self):
+        self.apply({'kind': 'task.comment', 'arguments': {'task_id': self.task.id, 'body': 'Waiting on the venue.'}})
+        self.assertEqual(TaskComment.objects.get(task=self.task).body, 'Waiting on the venue.')
+
+    def test_a_task_goes_to_several_people_and_can_be_undone(self):
+        action = {'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'assignee_refs': ['me', self.ref(self.member)]}}
+        [proposal] = self.propose(action)['pending_actions']
+        self.assertIn('assignees: ', proposal['summary'])
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+        self.assertEqual([user.id for user in Task.objects.get(id=self.task.id).assignee_users()], [self.owner.id, self.member.id])
+        undo = self.client.post(reverse('workspace-ai-action', args=[self.workspace.id, proposal['id']]), data=json.dumps({'decision': 'undo'}), content_type='application/json')
+        self.assertEqual(undo.status_code, 200, undo.content)
+        self.assertEqual(Task.objects.get(id=self.task.id).assignee_users(), [])
+
+    def test_an_event_lands_at_the_readers_local_time(self):
+        response, body = self.chat(
+            {'message': 'Book it.', 'timezone': 'Africa/Lagos'},
+            answer=json.dumps({'answer': 'Ready.', 'actions': [{'kind': 'event.create', 'arguments': {'title': 'Checkpoint', 'start_at': '2026-12-02T10:00', 'end_at': '2026-12-02T11:00'}}]}),
+        )
+        self.assertEqual(self.snapshot(body)['timezone'], 'Africa/Lagos')
+        [proposal] = response.json()['pending_actions']
+        self.assertIn('02 Dec 2026 10:00 to 11:00', proposal['summary'])
+        self.assertEqual(self.confirm(proposal['id']).status_code, 200)
+        event = CalendarEvent.objects.get(workspace=self.workspace, title='Checkpoint')
+        self.assertEqual(event.start_at.astimezone(datetime_timezone.utc).hour, 9)
+
+    def test_an_unknown_time_zone_falls_back(self):
+        response, body = self.chat({'message': 'Hello', 'timezone': 'Mars/Olympus'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.snapshot(body)['timezone'], 'Europe/London')
+
+    def test_a_follow_up_is_created_for_someone(self):
+        self.apply({'kind': 'follow_up.create', 'arguments': {'note': 'Chase the proposal', 'due_date': '2026-12-03', 'task_id': self.task.id, 'assignee_ref': self.ref(self.member)}})
+        follow_up = FollowUp.objects.get(workspace=self.workspace)
+        self.assertEqual((follow_up.note, follow_up.assigned_to_id, follow_up.task_id), ('Chase the proposal', self.member.id, self.task.id))
+
+    def test_a_member_cannot_create_boards_or_buckets(self):
+        self.client.force_login(self.member)
+        setting = _setting(self.workspace.id)
+        setting.ai_user_ids = [self.member.id]
+        setting.save()
+        Membership.objects.filter(workspace=self.workspace, user=self.member).update(permissions=['use_ai'])
+        result = self.propose(
+            {'kind': 'workstream.create', 'arguments': {'name': 'Mine'}},
+            {'kind': 'bucket.create', 'arguments': {'name': 'Mine', 'workstream_id': self.board.id}},
+        )
+        self.assertEqual(result['pending_actions'], [])
+
+    def test_bad_requests_are_explained(self):
+        result = self.propose(
+            {'kind': 'event.create', 'arguments': {'title': 'Backwards', 'start_at': '2026-12-02T11:00', 'end_at': '2026-12-02T10:00'}},
+            {'kind': 'task.comment', 'arguments': {'task_id': 999999, 'body': 'x'}},
+            {'kind': 'follow_up.create', 'arguments': {'note': ''}},
+            {'kind': 'task.update', 'arguments': {'task_id': self.task.id, 'assignee_refs': []}},
+        )
+        self.assertEqual(result['pending_actions'], [])
+        for expected in ('End time', 'Task was not found', 'needs a note', 'between 1 and 10 people'):
+            self.assertIn(expected, result['action_error'])
 
