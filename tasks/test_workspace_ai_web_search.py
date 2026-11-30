@@ -9,11 +9,11 @@ class TestNeedsAreaSearch(unittest.TestCase):
         """_needs_area_search returns True for area-looking phrases."""
         test_cases = [
             'search the web about local restaurants',
-            'find places near me',
-            'what is happening around here this weekend',
-            'show local competitors in my area',
-            'check the weather for next week',
-            'events happening nearby this month',
+            'Please search online for training venues',
+            'do a web search on competitors',
+            'check the internet for this week\'s weather',
+            'look it up online',
+            'search for recruitment agencies in Lagos online',
         ]
         
         for message in test_cases:
@@ -28,6 +28,10 @@ class TestNeedsAreaSearch(unittest.TestCase):
             'Review the quarterly report and approve',
             'Schedule a meeting for next Tuesday',
             'Add new team members to the workspace',
+            'What events are on the calendar this week?',
+            'Move the local partner tasks to next month',
+            'Who is tracking our competitors?',
+            'Search the tasks for the weather report',
         ]
         
         for message in test_cases:

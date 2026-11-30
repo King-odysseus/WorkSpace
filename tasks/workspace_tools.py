@@ -6,6 +6,7 @@ import os
 import base64
 import hashlib
 import logging
+import re
 from collections import Counter
 from urllib import request as urlrequest
 from urllib.error import HTTPError, URLError
@@ -281,7 +282,8 @@ AI_SYSTEM_PROMPT = (
     'As a co-business partner, you advise based on the workspace location, team capacity, recent task history, '
     'and remembered struggles. You never implement changes yourself - you only propose them and ask the owner to approve or reject. '
     'When suggesting a change, always say what you propose and why, and attach it for approval in the same reply. '
-    'Never claim an action has already happened; instead, present it as a proposal for the owner to confirm.'
+    'Never claim an action has already happened; instead, present it as a proposal for the owner to confirm. '
+    'You can search the web only when the user asks for it in words such as "search the web"; when outside information would help and no results were given to you, say so and suggest they ask.'
 )
 # Models that accept a picture in the message. Provider line-ups and model names
 # both churn, so this is a prefix test rather than a list of exact ids, and a
@@ -302,19 +304,20 @@ def model_reads_images(provider, model):
     return str(model or '').lower().startswith(prefixes)
 
 
+# Only words that ask for the web. A search sends the message to an outside
+# search engine, so ordinary words such as "events" or "local" must not start one.
+WEB_SEARCH_REQUEST = re.compile(
+    r'\b(?:search|check|look(?:\s+(?:this|it|that|them))?(?:\s+up)?)\s+(?:on\s+)?(?:the\s+)?(?:web|internet|online)\b'
+    r'|\b(?:web|internet|online)\s+search\b'
+    r'|\bsearch\s+(?:for\s+)?[^.?!\n]{1,80}?\s+(?:online|on\s+the\s+(?:web|internet))\b'
+    r'|\bgoogle\s+(?:this|that|it|for)\b',
+    re.IGNORECASE,
+)
+
+
 def _needs_area_search(message):
-    """Return true when the message contains area-looking phrases."""
-    text = str(message or '').lower()
-    patterns = [
-        'search the web',
-        'near me',
-        'local',
-        'around here',
-        'competitors',
-        'weather',
-        'events',
-    ]
-    return any(pattern in text for pattern in patterns)
+    """Return true only when the message asks for a web search."""
+    return bool(WEB_SEARCH_REQUEST.search(str(message or '')))
 
 
 def _web_search_results(query, location):
@@ -377,8 +380,6 @@ def _web_search_results(query, location):
 def _extract_snippet_from_line(line):
     """Extract snippet text from a DuckDuckGo result line."""
     # Remove HTML tags but keep the text
-    import re
-    
     # Strip HTML tags
     text = re.sub(r'<[^>]+>', ' ', line)
     # Normalize whitespace
@@ -590,9 +591,10 @@ def workspace_ai_chat(request, workspace_id):
         return JsonResponse({'error': str(exc), 'code': 'privacy_boundary'}, status=400)
     system_prompt = f'{AI_SYSTEM_PROMPT}\n\n{action_instructions(snapshot)}'
     
-    # Add area search results if the message suggests it and workspace has a location
+    # A web search runs only when the message asks for one. The workspace's
+    # location, when it has one, narrows it.
     workspace = membership.workspace
-    if _needs_area_search(message) and workspace.location:
+    if _needs_area_search(message):
         area_results = _web_search_results(message, workspace.location)
         if area_results:
             system_prompt = f'{system_prompt}\n\n{area_results}'
