@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { fitTextarea } from '../lib/auto-grow.js'
-import { MoreHorizontal, AlignCenter, AlignLeft, AlignRight, Bold, Check, ChevronLeft, Code, Copy, Download, FileText, Grid3X3, HelpCircle, Highlighter, History, IndentDecrease, IndentIncrease, Italic, Link2, List, ListOrdered, Maximize2, MessageSquare, Minus, Paperclip, Plus, Presentation, Redo2, RemoveFormatting, Save, Search, Send, Share2, Sparkles, Strikethrough, Table2, Trash2, Underline, Undo2, Upload, UserRound, X } from 'lucide-react'
+import { MoreHorizontal, AlignCenter, AlignLeft, AlignRight, Bold, Check, ChevronLeft, Code, Copy, Download, FileText, Globe, Grid3X3, HelpCircle, Highlighter, History, IndentDecrease, IndentIncrease, Italic, Link2, List, ListOrdered, Maximize2, MessageSquare, Minus, Paperclip, Plus, Presentation, Redo2, RemoveFormatting, Save, Search, Send, Share2, Sparkles, Strikethrough, Table2, Trash2, Underline, Undo2, Upload, UserRound, X } from 'lucide-react'
 import { Card } from './ui/card.jsx'
 import { Alert } from './ui/alert.jsx'
 import { Button } from './ui/button.jsx'
@@ -970,6 +970,14 @@ function SentAttachment({ attachment }) {
   return <span className="ai-chat-sent-file" title={attachment.name}><FileText size={14} aria-hidden="true" /><span>{attachment.name}</span></span>
 }
 
+// Whether the search happened is a fact about the request, like the file's fate.
+function describeSearch(info) {
+  if (!info) return ''
+  if (!info.ok) return `Web search did not work: ${info.reason}`
+  const count = info.sources?.length || 0
+  return count ? `Searched the web: ${count} ${count === 1 ? 'source' : 'sources'}.` : 'Searched the web and found nothing.'
+}
+
 // What happened to an attached file is a fact about the request, not something to
 // hope the model volunteers, so the server reports it and the composer says it.
 export function describeDocument(info) {
@@ -996,6 +1004,8 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   const [clearConfirm, setClearConfirm] = useState(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [streaming, setStreaming] = useState('')
+  // Off until asked for: a search sends the message outside the workspace.
+  const [webSearch, setWebSearch] = useState(false)
   useEffect(() => {
     const show = () => setStreaming(readArriving(chatId))
     const arrived = event => { if (event.detail === workspaceId) show() }
@@ -1087,6 +1097,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
       // So "tomorrow at ten" means ten where the reader is.
       const payload = { message: asked, provider, history, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, stream: true }
       if (attachment) payload.file_id = attachment.id
+      if (webSearch) payload.web_search = true
       const response = await fetch(`/api/workspaces/${workspaceId}/ai/chat/`, { method: 'POST', credentials: 'include', headers: await csrf({ ...headers(workspaceId), 'Content-Type': 'application/json' }), body: JSON.stringify(payload) })
       const result = response.ok && isReplyStream(response)
         ? await readReplyStream(response, text => setArriving(workspaceId, askedIn, text))
@@ -1100,7 +1111,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
       const moreToCome = result.dropped > 0 || /\breply\s+["“]?continue\b/i.test(result.answer || '')
       if (moreToCome && attachment) setMessage('continue')
       else setAttachment(null)
-      setDocumentNote(describeDocument(result.document))
+      setDocumentNote([describeDocument(result.document), describeSearch(result.web_search)].filter(Boolean).join(' '))
       appendTurn(workspaceId, askedIn, { role: 'assistant', content: result.answer })
       if (result.pending_actions?.length) {
         const replaced = readPending(workspaceId, askedIn).length
@@ -1183,7 +1194,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
     if (failures.length) setError(failures.join(' '))
     setChatBusy(workspaceId, askedIn, false)
   }
-  const resetComposer = () => { setMessage(''); setAttachment(null); setDocumentNote(''); setError('') }
+  const resetComposer = () => { setMessage(''); setAttachment(null); setDocumentNote(''); setError(''); setWebSearch(false) }
   // Clearing deletes the open chat. The unconfirmed proposal is left to expire
   // server-side rather than cancelled - it can only run on a confirm, and this
   // button just took away the card that offers one.
@@ -1265,7 +1276,7 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   }
   const deleteFolder = name => removeFolder(workspaceId, name)
   return {
-    turns, streaming, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote,
+    turns, streaming, webSearch, setWebSearch, pendingActions, message, setMessage, error, busy, attachment, setAttachment, attaching, documentNote,
     attachFile, pasteFile, ask, resolvePendingActions, clearConversation, clearConfirm, setClearConfirm,
     canClear: !busy && (turns.length > 0 || pendingActions.length > 0),
     archive, folders, currentFolder, chatId, unsaved, historyOpen, setHistoryOpen, undoable, undoChanges, dismissUndo,
@@ -1443,7 +1454,7 @@ function AssistantHistory({ conversation }) {
 // page. Only the dock has a heading of its own - the page wears the standard
 // page header - so it arrives as a slot.
 function AssistantChatBody({ conversation, transcriptRef, heading }) {
-  const { turns, streaming, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoChanges, dismissUndo } = conversation
+  const { turns, streaming, webSearch, setWebSearch, pendingActions, message, setMessage, error, busy, unsaved, attachment, setAttachment, attaching, documentNote, attachFile, pasteFile, ask, resolvePendingActions, clearConfirm, setClearConfirm, historyOpen, undoable, undoChanges, dismissUndo } = conversation
   // The box grows with the message, then scrolls; clearing it after a send shrinks it back.
   const composerRef = useRef(null)
   useLayoutEffect(() => { fitTextarea(composerRef.current) }, [message, historyOpen])
@@ -1511,15 +1522,19 @@ function AssistantChatBody({ conversation, transcriptRef, heading }) {
         <p className="ai-chat-attach-notice">An image is sent to the AI provider as a picture, and is not redacted.</p>
       )}
       {attaching && <p className="ai-chat-attach-status" role="status">Attaching...</p>}
+      {webSearch && <p className="ai-chat-attach-notice">Web search is on: each message is searched for through your AI provider.</p>}
       <div className="ai-chat-composer-row">
         <div className="ai-chat-input-shell">
-          <label className="ai-chat-attach" title="Attach a document for Zuri to read">
-            <Paperclip size={19} />
-            <input type="file" onChange={attachFile} disabled={attaching || busy} accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.log,.yaml,.yml,.xlsx,.xlsm,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.webp" aria-label="Attach a document for Zuri to read" />
-          </label>
           <textarea ref={composerRef} rows={1} value={message} onChange={event => setMessage(event.target.value)} onPaste={pasteFile} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !busy) { event.preventDefault(); event.currentTarget.form.requestSubmit() } }} className="ai-chat-input" aria-label="Message to Zuri" placeholder={attachment ? 'Ask about the attached file...' : 'Ask anything...'} />
+          <div className="ai-chat-toolbar">
+            <label className="ai-chat-attach" title="Attach a document for Zuri to read">
+              <Paperclip size={19} />
+              <input type="file" onChange={attachFile} disabled={attaching || busy} accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.log,.yaml,.yml,.xlsx,.xlsm,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.webp" aria-label="Attach a document for Zuri to read" />
+            </label>
+            <button type="button" className="ai-chat-web" aria-pressed={webSearch} onClick={() => setWebSearch(on => !on)} title={webSearch ? 'Web search is on' : 'Search the web'} aria-label="Web search"><Globe size={17} aria-hidden="true" /><span>Web</span></button>
+            <button className="ai-chat-send" disabled={busy || (!message.trim() && !attachment)} aria-label="Send message"><Send size={20} /></button>
+          </div>
         </div>
-        <button className="ai-chat-send" disabled={busy || (!message.trim() && !attachment)} aria-label="Send message"><Send size={20} /></button>
       </div>
     </form>
     <ConfirmDialog

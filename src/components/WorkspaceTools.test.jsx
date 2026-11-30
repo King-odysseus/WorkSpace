@@ -1040,3 +1040,36 @@ it('shows an error that arrives in the stream', async () => {
 
   expect(await screen.findByRole('alert')).toHaveTextContent('AI service unavailable.')
 })
+
+it('searches the web only while the switch is on, and says what happened', async () => {
+  const fetchMock = mockApi({
+    ...settingsOnly,
+    '/api/workspaces/4/ai/chat/': { answer: 'Found two.', web_search: { ok: true, sources: [{ title: 'A' }, { title: 'B' }] } },
+  })
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+  const input = await screen.findByLabelText('Message to Zuri')
+  const web = screen.getByRole('button', { name: 'Web search' })
+  expect(web).toHaveAttribute('aria-pressed', 'false')
+  // Everything for the message sits in one box, send included.
+  expect(screen.getByRole('button', { name: 'Send message' }).closest('.ai-chat-input-shell')).toBe(input.closest('.ai-chat-input-shell'))
+
+  fireEvent.click(web)
+  expect(web).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByText(/Web search is on/)).toBeInTheDocument()
+  fireEvent.change(input, { target: { value: 'Find venues' } })
+  fireEvent.submit(input.closest('form'))
+
+  expect(await screen.findByText('Searched the web: 2 sources.')).toBeInTheDocument()
+  const [, sent] = expectRequest(fetchMock, '/api/workspaces/4/ai/chat/', 'POST')
+  expect(JSON.parse(sent.body).web_search).toBe(true)
+})
+
+it('says why a web search did not work', async () => {
+  mockApi({ ...settingsOnly, '/api/workspaces/4/ai/chat/': { answer: 'No results.', web_search: { ok: false, reason: 'Not enough credit.' } } })
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+  const input = await screen.findByLabelText('Message to Zuri')
+  fireEvent.change(input, { target: { value: 'Find venues' } })
+  fireEvent.submit(input.closest('form'))
+
+  expect(await screen.findByText('Web search did not work: Not enough credit.')).toBeInTheDocument()
+})

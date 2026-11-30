@@ -14,6 +14,7 @@ from django.utils import timezone
 from .ai_actions import PrivacyBoundaryError, PrivacyRegistry
 from .ai_stream import partial_answer, visible_reply
 from .models import AiAction, AiUsage, CalendarEvent, FollowUp, LookupValue, Membership, PlanBucket, Project, Task, TaskComment, Workspace, WorkspaceNotification
+from .web_search import SearchError
 from .workspace_tools import _setting
 
 
@@ -782,4 +783,35 @@ class ZuriStreamingTests(_ZuriCase):
         )
         self.assertIn(response.status_code, (400, 503))
         self.assertFalse(response.streaming)
+
+
+class ZuriWebSearchTests(_ZuriCase):
+    def ask(self, payload, **search):
+        with mock.patch('tasks.workspace_tools.search_web', **search) as searched:
+            response, body = self.chat(payload)
+        self.assertEqual(response.status_code, 200)
+        return response.json(), body['messages'][0]['content'], searched
+
+    def test_the_switch_searches_and_gives_zuri_the_sources(self):
+        source = {'title': 'Hall A', 'url': 'https://example.com/a', 'snippet': 'Seats forty.'}
+        reply, prompt, searched = self.ask({'message': 'Find a venue', 'web_search': True}, return_value=[source])
+        self.assertEqual(searched.call_args.args[-1], 'Find a venue')
+        self.assertIn('Seats forty.', prompt)
+        self.assertEqual(reply['web_search'], {'ok': True, 'sources': [{'title': 'Hall A', 'url': 'https://example.com/a'}]})
+
+    def test_nothing_is_searched_unless_asked(self):
+        reply, _, searched = self.ask({'message': 'What events are on?'}, return_value=[])
+        searched.assert_not_called()
+        self.assertIsNone(reply['web_search'])
+
+    def test_a_failed_search_is_reported_and_not_made_up(self):
+        reply, prompt, _ = self.ask({'message': 'Find a venue', 'web_search': True}, side_effect=SearchError('No credit.'))
+        self.assertEqual(reply['web_search'], {'ok': False, 'reason': 'No credit.'})
+        self.assertIn('do not invent search results', prompt)
+
+    def test_member_names_never_reach_the_search(self):
+        self.owner.first_name = 'Gregory'
+        self.owner.save()
+        _, _, searched = self.ask({'message': 'Find what Gregory asked about', 'web_search': True}, return_value=[])
+        self.assertNotIn('Gregory', searched.call_args.args[-1])
 

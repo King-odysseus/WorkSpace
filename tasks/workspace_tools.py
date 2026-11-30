@@ -30,6 +30,7 @@ from .models import AiAction, AiChatLibrary, AiUsage, Membership, Workspace, Wor
 from .document_text import clip_text, extract_document_text, read_image_for_vision
 from .file_responses import stored_file_response
 from .sanitize import sanitize_document_content
+from .web_search import SearchError, search_query, search_section, search_web
 from .views import one_notification_per_person, parse_int, require_workspace_member
 from .ai_stream import read_provider_stream, visible_reply
 from .ai_actions import (
@@ -314,7 +315,7 @@ AI_SYSTEM_PROMPT = (
     'and remembered struggles. You never implement changes yourself - you only propose them and ask the owner to approve or reject. '
     'When suggesting a change, always say what you propose and why, and attach it for approval in the same reply. '
     'Never claim an action has already happened; instead, present it as a proposal for the owner to confirm. '
-    'You can search the web only when the user asks for it in words such as "search the web"; when outside information would help and no results were given to you, say so and suggest they ask.'
+    'You can search the web only when the user turns on the Web switch in the message box or asks in words such as "search the web"; when outside information would help and no results were given to you, say so and suggest they turn it on.'
 )
 # Models that accept a picture in the message. Provider line-ups and model names
 # both churn, so this is a prefix test rather than a list of exact ids, and a
@@ -335,8 +336,9 @@ def model_reads_images(provider, model):
     return str(model or '').lower().startswith(prefixes)
 
 
-# Only words that ask for the web. A search sends the message to an outside
-# search engine, so ordinary words such as "events" or "local" must not start one.
+# Only words that ask for the web, besides the switch in the message box. A search
+# sends the message outside the workspace and costs a call, so ordinary words
+# such as "events" or "local" must not start one.
 WEB_SEARCH_REQUEST = re.compile(
     r'\b(?:search|check|look(?:\s+(?:this|it|that|them))?(?:\s+up)?)\s+(?:on\s+)?(?:the\s+)?(?:web|internet|online)\b'
     r'|\b(?:web|internet|online)\s+search\b'
@@ -349,87 +351,6 @@ WEB_SEARCH_REQUEST = re.compile(
 def _needs_area_search(message):
     """Return true only when the message asks for a web search."""
     return bool(WEB_SEARCH_REQUEST.search(str(message or '')))
-
-
-def _web_search_results(query, location):
-    """Fetch DuckDuckGo HTML results with the query and location,
-    extract small result snippets, and return a short WEB SEARCH RESULTS text.
-    """
-    if not query:
-        return ''
-    
-    # Build the search URL for DuckDuckGo
-    base_url = 'https://html.duckduckgo.com/html/'
-    search_query = query
-    if location:
-        search_query = f'{query} {location}'
-    
-    # Encode the query for URL
-    from urllib.parse import quote
-    url = f'{base_url}?q={quote(search_query)}'
-    
-    try:
-        with urlrequest.urlopen(url, timeout=30) as response:
-            html_content = response.read().decode('utf-8', 'replace')
-    except Exception as exc:
-        logger.info('Web search failed for %s: %s', query, exc)
-        return ''
-    
-    # Extract result snippets from the HTML
-    snippets = []
-    seen_texts = set()
-    lines = html_content.splitlines()
-    
-    for i, line in enumerate(lines):
-        # Look for result items - DuckDuckGo uses <div class="result">...</div>
-        if 'class="result"' in line or 'class="result' in line:
-            # Extract the snippet text from this result block
-            snippet_text = ''
-            j = i + 1
-            while j < len(lines) and j < i + 10:
-                line_text = lines[j]
-                # Look for snippet div or anchor tags
-                if ('class="snippet' in line_text or 'class="desc' in line_text) and 'class="result' not in line_text:
-                    # Extract text between tags
-                    snippet_text = _extract_snippet_from_line(line_text)
-                    if snippet_text and snippet_text not in seen_texts:
-                        snippets.append(snippet_text)
-                        seen_texts.add(snippet_text)
-                j += 1
-    
-    if not snippets:
-        return ''
-    
-    # Build the results text
-    result_lines = ['WEB SEARCH RESULTS']
-    for i, snippet in enumerate(snippets[:10], 1):
-        result_lines.append(f'{i}. {snippet}')
-    
-    return '\n'.join(result_lines)
-
-
-def _extract_snippet_from_line(line):
-    """Extract snippet text from a DuckDuckGo result line."""
-    # Remove HTML tags but keep the text
-    # Strip HTML tags
-    text = re.sub(r'<[^>]+>', ' ', line)
-    # Normalize whitespace
-    text = ' '.join(text.split())
-    # Clean up common artifacts
-    text = text.replace('  ', ' ').strip()
-    
-    if not text:
-        return ''
-    
-    # Skip if it looks like pure HTML or metadata
-    if text.startswith('DuckDuckGo') and len(text) < 50:
-        return ''
-    
-    # Limit length for readability
-    if len(text) > 500:
-        text = text[:480] + '...'
-    
-    return text
 
 
 # Bounds on the prior turns a client may replay. The transcript lives in the
@@ -704,14 +625,21 @@ def workspace_ai_chat(request, workspace_id):
         return JsonResponse({'error': str(exc), 'code': 'privacy_boundary'}, status=400)
     system_prompt = f'{AI_SYSTEM_PROMPT}\n\n{action_instructions(snapshot)}'
     
-    # A web search runs only when the message asks for one. The workspace's
-    # location, when it has one, narrows it.
-    workspace = membership.workspace
-    if _needs_area_search(message):
-        area_results = _web_search_results(message, workspace.location)
-        if area_results:
-            system_prompt = f'{system_prompt}\n\n{area_results}'
-    
+    # A web search runs when the switch is on or the message asks for one. The
+    # workspace's location, when it has one, narrows it.
+    web_search = None
+    if payload.get('web_search') is True or _needs_area_search(message):
+        query = search_query(provider, message, membership.workspace.location)
+        try:
+            sources = search_web(provider, provider_values['base_url'], api_key, model, query)
+            web_search = {'ok': True, 'sources': [{'title': item['title'], 'url': item['url']} for item in sources]}
+            section = search_section(sources)
+        except SearchError as exc:
+            logger.info('Web search through %s failed: %s', provider, exc)
+            web_search = {'ok': False, 'reason': str(exc)}
+            section = search_section(failure=str(exc))
+        system_prompt = f'{system_prompt}\n\n{section}'
+
     if document_section:
         system_prompt = f'{system_prompt}\n\n{document_section}'
     # An image is untrusted input for the same reason a document is: it can carry
@@ -917,6 +845,7 @@ def workspace_ai_chat(request, workspace_id):
                 'answer': reply,
                 'pending_actions': [{**proposal.as_dict(), 'group': action_group(proposal)} for proposal in pending_actions],
                 'document': document_meta,
+            'web_search': web_search,
                 # How many proposals the batch cap left out, so the composer can keep
                 # the attached file for the "continue" that fetches the next batch.
                 'dropped': parsed['dropped'],

@@ -9652,6 +9652,17 @@ aside[class*='bg-navy'].is-sidebar-collapsed nav button[aria-current='page'] > s
 /* Writing boxes grow with their text (see lib/auto-grow.js), then scroll. */
 .ai-chat-composer .ai-chat-input { max-height: 220px; overflow-y: hidden; }
 .ai-chat-input-shell { border-radius: 24px; align-items: flex-end; }
+/* One box: the message above, and attach, web search and send along its foot. */
+.ai-chat-composer .ai-chat-input-shell { flex-direction: column; align-items: stretch; gap: 4px; padding: 10px 10px 8px; border-radius: 20px; }
+.ai-chat-composer .ai-chat-input { padding: 4px 6px; }
+.ai-chat-toolbar { display: flex; min-width: 0; align-items: center; gap: 4px; }
+.ai-chat-toolbar .ai-chat-send { margin-left: auto; }
+.ai-chat-composer .ai-chat-web { display: inline-flex; width: auto; height: 34px; min-height: 34px; align-items: center; gap: 6px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--pencil-text-muted); box-shadow: none; font-size: 12px; font-weight: 600; }
+.ai-chat-composer .ai-chat-web:hover { background: var(--pencil-selected); color: var(--pencil-navy); }
+.ai-chat-composer .ai-chat-web[aria-pressed='true'] { background: var(--pencil-navy); color: #fff; }
+.ai-chat-composer .ai-chat-web:focus-visible { outline: 2px solid var(--pencil-navy-focus); outline-offset: 2px; }
+html[data-theme='dark'] .ai-chat-composer .ai-chat-web:hover { color: var(--pencil-bronze-soft); }
+html[data-theme='dark'] .ai-chat-composer .ai-chat-web[aria-pressed='true'] { border: 1px solid var(--pencil-bronze-muted); color: var(--pencil-bronze-soft); }
 .chat-workspace-view .chat-compose-input textarea { max-height: 220px; }
 .checkin-detail-composer textarea { height: auto; max-height: 220px !important; min-height: 64px; }
 .memo-form textarea, .request-form textarea, .memo-response textarea, .day-plan-edit-form textarea { resize: none; max-height: 220px; overflow-y: hidden; }
