@@ -367,6 +367,7 @@ function SettingsView({
   whatsNewUnread = false,
   onWorkspaceLogoUpdated,
   onWorkspaceRenamed,
+  onWorkspaceLocationUpdated,
 }) {
   // Settings opens on Profile for everyone. The P4 frame put administrators on
   // AI settings, but that lands an owner in workspace administration when they
@@ -1639,9 +1640,15 @@ function SettingsView({
   const [workspaceNameDraft, setWorkspaceNameDraft] = useState(currentWorkspace?.name || "");
   const [workspaceNameSaving, setWorkspaceNameSaving] = useState(false);
   const [workspaceNameError, setWorkspaceNameError] = useState("");
+  const [workspaceLocationDraft, setWorkspaceLocationDraft] = useState(currentWorkspace?.location || "");
+  const [workspaceLocationSaving, setWorkspaceLocationSaving] = useState(false);
+  const [workspaceLocationError, setWorkspaceLocationError] = useState("");
   useEffect(() => {
     setWorkspaceNameDraft(currentWorkspace?.name || "");
   }, [currentWorkspace?.id, currentWorkspace?.name]);
+  useEffect(() => {
+    setWorkspaceLocationDraft(currentWorkspace?.location || "");
+  }, [currentWorkspace?.id, currentWorkspace?.location]);
   const workspaceNameIsPlaceholder =
     (currentWorkspace?.name || "").trim().toLowerCase() === "my workspace";
   const saveWorkspaceName = async (event) => {
@@ -1671,6 +1678,39 @@ function SettingsView({
       setWorkspaceNameError(error.message || "Workspace could not be renamed.");
     } finally {
       setWorkspaceNameSaving(false);
+    }
+  };
+  const saveWorkspaceLocation = async (event) => {
+    event.preventDefault();
+    const location = workspaceLocationDraft.trim();
+    if (!location) {
+      setWorkspaceLocationError("Location is required.");
+      return;
+    }
+    if (location.length > 120) {
+      setWorkspaceLocationError("Location must be 120 characters or fewer.");
+      return;
+    }
+    setWorkspaceLocationSaving(true);
+    setWorkspaceLocationError("");
+    try {
+      const response = await fetch(`/api/workspaces/${workspaceId}/location/`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": await getCsrfToken(),
+        },
+        body: JSON.stringify({ location }),
+      });
+      const data = await response.json();
+      if (!response.ok)
+        throw new Error(data.error || "Location could not be saved.");
+      onWorkspaceLocationUpdated?.(data.workspace.location);
+    } catch (error) {
+      setWorkspaceLocationError(error.message || "Location could not be saved.");
+    } finally {
+      setWorkspaceLocationSaving(false);
     }
   };
   const workspaceLogoUrl = currentWorkspace?.logo_url || "";
@@ -3673,6 +3713,35 @@ function SettingsView({
                 <p className="auth-error" role="alert">
                   {logoError}
                 </p>
+              )}
+              {isOwner && (
+                <form className="settings-workspace-location" onSubmit={saveWorkspaceLocation}>
+                  <label htmlFor="settings-workspace-location-input">Workspace location</label>
+                  <div className="settings-workspace-location-row">
+                    <input
+                      id="settings-workspace-location-input"
+                      type="text"
+                      value={workspaceLocationDraft}
+                      maxLength={120}
+                      onChange={(event) => setWorkspaceLocationDraft(event.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="primary-button"
+                      disabled={
+                        workspaceLocationSaving ||
+                        !workspaceLocationDraft.trim() ||
+                        workspaceLocationDraft.trim() === (currentWorkspace?.location || "")
+                      }
+                      aria-label="Save location"
+                    >
+                      {workspaceLocationSaving ? "Saving..." : "Save"}
+                    </button>
+                  </div>
+                  {workspaceLocationError && (
+                    <p className="auth-error" role="alert">{workspaceLocationError}</p>
+                  )}
+                </form>
               )}
               <div className="settings-stat-grid">
                 <div>

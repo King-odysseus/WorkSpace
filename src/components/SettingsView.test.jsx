@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import toast from 'react-hot-toast'
 import SettingsView from './SettingsView.jsx'
-import { mockApi, expectRequest } from '../test/setup-tests.js'
+import { mockApi, expectRequest } from '../test/setup-tests.jsx'
 
 // This file renders the panel on its own, so there is no Toaster to receive
 // what the panel reports. The store is spied on instead, which is what the
@@ -2591,7 +2591,7 @@ it('opens the moved Resources pages instead of swapping the settings panel', () 
   expect(screen.getByRole('button', { name: "What's new" })).toHaveTextContent('1 new')
 })
 
-const workspaceProps = (logoUrl = '') => ({
+const logoWorkspaceProps = (logoUrl = '') => ({
   currentWorkspace: { id: 1, name: 'Northstar', role: 'owner', logo_url: logoUrl },
   currentUserName: 'Test',
   currentUserEmail: 'test@example.test',
@@ -2604,7 +2604,7 @@ const workspaceProps = (logoUrl = '') => ({
 it('uploads a workspace logo and cache-busts the unchanged url', async () => {
   const onWorkspaceLogoUpdated = vi.fn()
   mockApi({ '/logo/': { logo_url: '/api/workspaces/1/logo/' } })
-  render(<SettingsView {...workspaceProps()} onWorkspaceLogoUpdated={onWorkspaceLogoUpdated} />)
+  render(<SettingsView {...logoWorkspaceProps()} onWorkspaceLogoUpdated={onWorkspaceLogoUpdated} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
   const trigger = screen.getByLabelText('Change workspace logo')
@@ -2620,13 +2620,13 @@ it('uploads a workspace logo and cache-busts the unchanged url', async () => {
 
 it('offers Remove logo only once a workspace has one', () => {
   mockApi({})
-  const { unmount } = render(<SettingsView {...workspaceProps()} />)
+  const { unmount } = render(<SettingsView {...logoWorkspaceProps()} />)
   fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
   expect(screen.queryByRole('button', { name: 'Remove logo' })).not.toBeInTheDocument()
   unmount()
 
   mockApi({})
-  render(<SettingsView {...workspaceProps('/api/workspaces/1/logo/')} />)
+  render(<SettingsView {...logoWorkspaceProps('/api/workspaces/1/logo/')} />)
   fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
   expect(screen.getByRole('button', { name: 'Remove logo' })).toBeInTheDocument()
 })
@@ -2746,4 +2746,141 @@ it('keeps the manager permissions panel owner-only', () => {
   expect(
     screen.queryByRole('button', { name: 'Show Amara Okafor' }),
   ).not.toBeInTheDocument()
+})
+
+// Workspace location field tests
+const workspaceProps = (overrides) => {
+  const mergedCurrentWorkspace = {
+    id: 1,
+    name: 'Northstar',
+    role: 'owner',
+    location: 'San Francisco',
+    ...overrides.currentWorkspace,
+  }
+  return {
+    currentWorkspace: mergedCurrentWorkspace,
+    currentUserName: 'Test',
+    currentUserEmail: 'test@example.test',
+    members: [],
+    notifications: [],
+    workspaceId: 1,
+    canManageMembers: true,
+    ...overrides,
+  }
+}
+
+it('shows the location field for an owner', () => {
+  const props = workspaceProps({ currentWorkspace: { role: 'owner' } })
+  mockApi({})
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  expect(screen.getByRole('textbox', { name: 'Workspace location' })).toBeInTheDocument()
+})
+
+it('hides the location field for a member', () => {
+  const props = workspaceProps({ currentWorkspace: { role: 'member' } })
+  mockApi({})
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  expect(screen.queryByRole('textbox', { name: 'Workspace location' })).not.toBeInTheDocument()
+})
+
+it('saves the workspace location for an owner', async () => {
+  const user = userEvent.setup()
+  const api = mockApi({
+    '/api/workspaces/1/location/': {
+      workspace: { id: 1, name: 'Northstar', location: 'New York' },
+    },
+  })
+  const props = workspaceProps({ currentWorkspace: { role: 'owner' } })
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  const input = screen.getByRole('textbox', { name: 'Workspace location' })
+  await user.clear(input)
+  await user.type(input, 'New York')
+  const saveButton = screen.getByRole('button', { name: 'Save location' })
+  await user.click(saveButton)
+
+  expectRequest(api, '/api/workspaces/1/location/', 'POST', { location: 'New York' })
+})
+
+it('surfaces an error when saving location fails', async () => {
+  const user = userEvent.setup()
+  mockApi({
+    '/api/workspaces/1/location/': {
+      status: 503,
+      body: { error: 'Location service unavailable.' },
+    },
+  })
+  const props = workspaceProps({ currentWorkspace: { role: 'owner' } })
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  const input = screen.getByRole('textbox', { name: 'Workspace location' })
+  await user.clear(input)
+  await user.type(input, 'New York')
+  const saveButton = screen.getByRole('button', { name: 'Save location' })
+  await user.click(saveButton)
+
+  const error = await screen.findByText('Location service unavailable.')
+  expect(error.closest('.auth-error')).toBeInTheDocument()
+})
+
+it('rejects an empty location', async () => {
+  const user = userEvent.setup()
+  mockApi({})
+  const props = workspaceProps({ currentWorkspace: { role: 'owner' } })
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  const input = screen.getByRole('textbox', { name: 'Workspace location' })
+  await user.clear(input)
+
+  expect(screen.getByRole('button', { name: 'Save location' })).toBeDisabled()
+})
+
+it('trims leading/trailing spaces from location before saving', async () => {
+  const user = userEvent.setup()
+  const api = mockApi({
+    '/api/workspaces/1/location/': {
+      workspace: { id: 1, name: 'Northstar', location: 'New York' },
+    },
+  })
+  const props = workspaceProps({ currentWorkspace: { role: 'owner' } })
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  const input = screen.getByRole('textbox', { name: 'Workspace location' })
+  await user.clear(input)
+  await user.type(input, '  New York  ')
+  const saveButton = screen.getByRole('button', { name: 'Save location' })
+  await user.click(saveButton)
+
+  expectRequest(api, '/api/workspaces/1/location/', 'POST', { location: 'New York' })
+})
+
+it('calls onWorkspaceLocationUpdated callback on success', async () => {
+  const user = userEvent.setup()
+  const onWorkspaceLocationUpdated = vi.fn()
+  const api = mockApi({
+    '/api/workspaces/1/location/': {
+      workspace: { id: 1, name: 'Northstar', location: 'London' },
+    },
+  })
+  const props = workspaceProps({
+    currentWorkspace: { role: 'owner' },
+    onWorkspaceLocationUpdated,
+  })
+  render(<SettingsView {...props} />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace access' }))
+  const input = screen.getByRole('textbox', { name: 'Workspace location' })
+  await user.type(input, 'London')
+  const saveButton = screen.getByRole('button', { name: 'Save location' })
+  await user.click(saveButton)
+
+  expect(onWorkspaceLocationUpdated).toHaveBeenCalledWith('London')
 })
