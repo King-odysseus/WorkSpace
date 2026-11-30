@@ -893,6 +893,23 @@ it('shows how much space uploads use and sorts files by name or size', async () 
   expect(names()).toEqual(['alpha.docx', 'big.pdf', 'small.txt'])
 })
 
+it('copies your message and Zuri\'s reply', async () => {
+  const writeText = vi.fn().mockResolvedValue()
+  vi.stubGlobal('navigator', { ...window.navigator, clipboard: { writeText } })
+  mockApi(settingsOnly)
+  window.localStorage.setItem('workspace-ai-chat:4', JSON.stringify([
+    { role: 'user', content: 'List the buckets' },
+    { role: 'assistant', content: '**General** and Publicity.' },
+  ]))
+  render(<AssistantFlyout workspaceId={4} onClose={vi.fn()} />)
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy your message' }))
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('List the buckets'))
+  fireEvent.click(screen.getByRole('button', { name: "Copy Zuri's reply" }))
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('**General** and Publicity.'))
+  expect(await screen.findAllByRole('button', { name: 'Copied' })).toHaveLength(2)
+})
+
 it('asks the app to reload once a change is confirmed', async () => {
   const changed = vi.fn()
   window.addEventListener('workspace:data-changed', changed)

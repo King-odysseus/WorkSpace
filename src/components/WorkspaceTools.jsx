@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { fitTextarea } from '../lib/auto-grow.js'
-import { MoreHorizontal, AlignCenter, AlignLeft, AlignRight, Bold, Check, ChevronLeft, Code, Download, FileText, Grid3X3, HelpCircle, Highlighter, History, IndentDecrease, IndentIncrease, Italic, Link2, List, ListOrdered, Maximize2, MessageSquare, Minus, Paperclip, Plus, Presentation, Redo2, RemoveFormatting, Save, Search, Send, Share2, Sparkles, Strikethrough, Table2, Trash2, Underline, Undo2, Upload, UserRound, X } from 'lucide-react'
+import { MoreHorizontal, AlignCenter, AlignLeft, AlignRight, Bold, Check, ChevronLeft, Code, Copy, Download, FileText, Grid3X3, HelpCircle, Highlighter, History, IndentDecrease, IndentIncrease, Italic, Link2, List, ListOrdered, Maximize2, MessageSquare, Minus, Paperclip, Plus, Presentation, Redo2, RemoveFormatting, Save, Search, Send, Share2, Sparkles, Strikethrough, Table2, Trash2, Underline, Undo2, Upload, UserRound, X } from 'lucide-react'
 import { Card } from './ui/card.jsx'
 import { Alert } from './ui/alert.jsx'
 import { Button } from './ui/button.jsx'
@@ -1246,6 +1246,37 @@ function useAssistantConversation(workspaceId, transcriptRef) {
   }
 }
 
+// Copies a message as typed. A reply also goes as formatted text, so a table
+// pasted into a document or an email stays a table.
+function CopyMessageButton({ turn }) {
+  const [state, setState] = useState('idle')
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const copy = async () => {
+    let next = 'copied'
+    try {
+      if (turn.role === 'assistant' && window.ClipboardItem && navigator.clipboard.write) {
+        const html = cleanHtml(renderAssistantMarkdown(turn.content))
+        await navigator.clipboard.write([new window.ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([turn.content], { type: 'text/plain' }),
+        })])
+      } else await navigator.clipboard.writeText(turn.content)
+    } catch {
+      next = 'failed'
+    }
+    setState(next)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setState('idle'), 2000)
+  }
+  const whose = turn.role === 'user' ? 'your message' : "Zuri's reply"
+  const label = state === 'copied' ? 'Copied' : state === 'failed' ? 'Could not copy' : `Copy ${whose}`
+  return <button type="button" className={`ai-chat-copy is-${state}`} onClick={copy} aria-label={label} title={label}>
+    {state === 'copied' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+    {state !== 'idle' && <span>{label}</span>}
+  </button>
+}
+
 const AI_UNSAVED_NOTE = 'Not saved to your account yet. Your chats are kept in this browser and saving will be retried.'
 
 // Every chat, the open one included, newest first. A folder is just a name - a
@@ -1348,6 +1379,7 @@ function AssistantChatBody({ conversation, transcriptRef, heading }) {
                 {turn.attachment && <SentAttachment attachment={turn.attachment} />}
                 {turn.content}
               </div>}
+            <CopyMessageButton turn={turn} />
           </div>
         </div>
       ))}
