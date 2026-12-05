@@ -123,7 +123,7 @@ it('separates message alerts from workspace activity across the header and mobil
   expect(screen.queryByRole('button', { name: 'Open navigation' })).not.toBeInTheDocument()
 
   const darkModeButtons = screen.getAllByRole('button', { name: 'Switch to dark mode' })
-  expect(darkModeButtons).toHaveLength(2)
+  expect(darkModeButtons).toHaveLength(1)
   fireEvent.click(darkModeButtons[0])
   expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
   fireEvent.click(screen.getAllByRole('button', { name: 'Switch to light mode' })[0])

@@ -112,6 +112,12 @@ import {
   PopoverTrigger,
   PopoverContent,
 } from "./components/ui/popover.jsx";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "./components/ui/dropdown-menu.jsx";
 // Route-only views. None of them are on screen for the first paint, which is
 // Today, so each is fetched when its destination is opened rather than shipped
 // in the entry bundle. The Suspense boundary around the workspace view below is
@@ -4050,21 +4056,6 @@ function App() {
               <Search size={20} />
             </button>
 
-            <button
-              type="button"
-              onClick={handleHardRefresh}
-              disabled={hardRefreshPending}
-              aria-label="Hard refresh WorkSpace"
-              aria-busy={hardRefreshPending}
-              title="Hard refresh WorkSpace"
-              className="flex size-7 shrink-0 items-center justify-center rounded-badge text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary disabled:cursor-wait disabled:opacity-60"
-            >
-              <RefreshCw
-                size={20}
-                className={hardRefreshPending ? "animate-spin" : undefined}
-              />
-            </button>
-
             {/* The AppBar's assistant is not the header's Assistant button. The
                 design strokes this one with its navy on the navy tint, where the
                 header button uses the info pair. bg-selected is the app's name
@@ -4083,16 +4074,35 @@ function App() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() =>
-                setTheme(resolvedTheme === "dark" ? "light" : "dark")
-              }
-              aria-label={`Switch to ${resolvedTheme === "dark" ? "light" : "dark"} mode`}
-              className="flex size-7 shrink-0 items-center justify-center rounded-badge text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary"
-            >
-              {resolvedTheme === "dark" ? <Moon size={20} /> : <Sun size={20} />}
-            </button>
+            {/* The app bar has no room for every icon beside the page title,
+                so the two secondary actions live in this menu. */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="shell-appbar-overflow flex size-7 shrink-0 items-center justify-center rounded-badge text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary"
+                  aria-label="More header actions"
+                >
+                  <MoreHorizontal size={20} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={hardRefreshPending}
+                  onSelect={handleHardRefresh}
+                >
+                  <RefreshCw size={16} /> Hard refresh
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    setTheme(resolvedTheme === "dark" ? "light" : "dark")
+                  }
+                >
+                  {resolvedTheme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+                  {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             <div className="relative shrink-0">
               <button

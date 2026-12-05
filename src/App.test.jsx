@@ -83,7 +83,13 @@ it('renders the workspace shell and opens a task from the today bar', async () =
 
   // The shell is up once it has rendered its own navigation.
   await waitFor(() => expect(document.querySelectorAll('button').length).toBeGreaterThan(5), { timeout: 20000 })
-  expect(screen.getAllByRole('button', { name: 'Hard refresh WorkSpace' })).toHaveLength(2)
+  // The desktop header keeps its own button; the phone app bar puts the same
+  // action in its overflow menu.
+  expect(screen.getAllByRole('button', { name: 'Hard refresh WorkSpace' })).toHaveLength(1)
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More header actions' }), { key: 'Enter' })
+  expect(await screen.findByRole('menuitem', { name: 'Hard refresh' })).toBeInTheDocument()
+  expect(screen.getByRole('menuitem', { name: 'Dark mode' })).toBeInTheDocument()
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
   // The mobile bar is the design's TabBar: five equal shares along the bottom
   // edge. Four are pages and the middle one opens the drawer, which is where

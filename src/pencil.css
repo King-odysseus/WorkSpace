@@ -10251,3 +10251,63 @@ aside[class*='bg-navy'] nav { overflow-x: hidden; }
   .pencil-team-row .team-capacity-switch { grid-column: 1 / -1; grid-row: 2; justify-self: end; min-height: 26px; }
 }
 .team-capacity-switch:has([aria-checked='true']) { color: var(--pencil-danger); }
+
+/* Phone layout: nothing clipped at the right edge, even gaps between blocks. */
+@media (max-width: 639px) {
+  /* A long title and its action share a row only while both fit. */
+  [data-slot='page-header'] > div:first-child { flex-wrap: wrap; }
+  [data-slot='page-header'] > div:first-child > div:first-child:not([data-slot='page-header-actions']) { flex: 1 1 200px; min-width: min-content; }
+  .pencil-activity-view [data-slot='page-header'] > div:first-child > div:first-child,
+  .pencil-reports-view [data-slot='page-header'] > div:first-child > div:first-child,
+  .pencil-notifications-view [data-slot='page-header'] > div:first-child > div:first-child { flex: none; }
+
+  /* Filter chips wrap so none sits half off screen. */
+  .pencil-followup-view .pencil-followup-filters,
+  .pencil-team-view .pencil-team-filters { flex-wrap: wrap; gap: 8px; overflow: visible; padding-right: 0; }
+  .pencil-followup-view .pencil-followup-filters button,
+  .pencil-team-view .pencil-team-filters button { min-width: 0; padding-inline: 12px; }
+
+  .routines-panel { margin-bottom: 16px; padding: 18px 16px; }
+
+  /* Keep the person visible while the week scrolls under it. */
+  .where-table { min-width: 640px; }
+  .where-table th:first-child, .where-table td:first-child { width: 112px; white-space: normal; }
+  .where-table tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--pencil-surface); }
+  .where-table tr.is-me > :first-child { background: var(--pencil-selected); }
+}
+
+@media (max-width: 639px) {
+  /* Search, Filter and Views share one toolbar row. */
+  .planner-commandbar { grid-template-columns: minmax(0, 1fr) 40px 40px !important; }
+  .planner-mobile-filter-button { width: 40px; min-width: 40px; gap: 0; padding: 0; font-size: 0; }
+  .planner-commandbar .saved-views-trigger { width: 40px; height: 40px; gap: 0; padding: 0; font-size: 0; }
+
+  /* Export joins the report controls instead of taking a row of its own. */
+  .pencil-reports-view .report-toolbar { grid-template-columns: 42px minmax(0, 1fr) 42px 42px; }
+  .pencil-reports-view .report-toolbar .report-export-button { width: 42px; grid-column: auto; gap: 0; padding: 0; justify-content: center; font-size: 0; }
+
+  [data-hero='today'] [data-hero-actions] { gap: 8px; }
+  [data-hero='today'] [data-hero-actions] button { padding-inline: 10px !important; }
+  .today-quick-note footer { flex-wrap: wrap; row-gap: 8px; }
+  [data-hero='today'] [data-hero-actions] button[aria-label='Open calendar'] { width: 44px; gap: 0; padding: 0; font-size: 0; }
+
+  .ai-page-column > [data-slot='page-header'] { padding-top: 14px; }
+}
+
+/* Sending is an icon in a circle; saving an edit keeps its word. */
+.chat-workspace-view .chat-compose-actions .primary-button.chat-send-button { width: 40px !important; min-width: 40px !important; height: 40px !important; min-height: 40px !important; flex: 0 0 40px !important; justify-content: center; padding: 0 !important; border-radius: 50% !important; }
+
+/* Message box: "+" on the left holds the extra controls, send sits on the right. */
+.chat-workspace-view .chat-compose-surface { overflow: visible; }
+.chat-workspace-view .chat-compose-input textarea { min-height: 60px; padding: 20px 58px 20px 58px; }
+.chat-workspace-view .chat-compose-actions { right: 10px; bottom: 10px; left: 10px; justify-content: space-between; pointer-events: none; }
+.chat-workspace-view .chat-compose-actions > * { pointer-events: auto; }
+.chat-workspace-view .chat-compose-actions > .primary-button:not(.chat-send-button) { margin-left: auto; }
+.chat-workspace-view .chat-compose-tools { position: relative; display: flex; }
+.chat-workspace-view .chat-compose-actions .chat-compose-plus { display: grid; width: 40px; height: 40px; place-items: center; padding: 0; border: 1px solid var(--pencil-border-strong); border-radius: 50%; background: var(--pencil-surface); color: var(--pencil-text-muted); cursor: pointer; transition: transform 150ms ease; }
+.chat-workspace-view .chat-compose-plus[aria-expanded='true'] { transform: rotate(45deg); }
+.chat-workspace-view .chat-compose-tray { position: absolute; bottom: calc(100% + 8px); left: 0; display: flex; visibility: hidden; gap: 4px; padding: 6px; border: 1px solid var(--pencil-border); border-radius: 999px; background: var(--pencil-surface); box-shadow: 0 8px 24px rgb(11 11 69 / 16%); }
+.chat-workspace-view .chat-compose-tray.is-open { visibility: visible; }
+@media (max-width: 760px) {
+  .chat-workspace-view .chat-compose-input textarea { min-height: 60px; padding: 20px 56px; }
+}

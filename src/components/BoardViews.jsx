@@ -6331,7 +6331,7 @@ function TodayDashboard({
                 </p>
               )}
             </form>
-            <div className="mt-3.5 flex h-[304px] flex-col overflow-hidden rounded-card border border-border bg-card pb-2 pt-3.5">
+            <div className="mt-3.5 flex min-h-[304px] flex-col overflow-hidden rounded-card border border-border bg-card pb-2 pt-3.5">
               {todayTaskRows.length ? (
                 todayTaskRows.map(renderTodayTaskRow)
               ) : dataState.tasks === "failed" ? (
